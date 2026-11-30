@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/gmlazutin/avito-go-template/internal/infra/postgres"
 	"github.com/gmlazutin/avito-go-template/internal/infra/postgres/transaction"
 	"github.com/gmlazutin/avito-go-template/internal/model"
 )
@@ -21,7 +22,7 @@ func (r *Repository) DeleteExpiredCreateTripIdempotency(ctx context.Context, now
 	if err != nil {
 		return fmt.Errorf("build delete expired create trip idempotency: %w", err)
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
+	queryCtx, cancel := context.WithTimeout(postgres.WithCollection(ctx, "trip_creation_idempotency"), r.queryTimeout)
 	defer cancel()
 	if _, err := transaction.Executor(ctx, r.pool).Exec(queryCtx, query, args...); err != nil {
 		return fmt.Errorf("delete expired create trip idempotency: %w", err)
@@ -45,7 +46,7 @@ func (r *Repository) ClaimCreateTripIdempotency(
 	if err != nil {
 		return false, fmt.Errorf("build claim create trip idempotency: %w", err)
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
+	queryCtx, cancel := context.WithTimeout(postgres.WithCollection(ctx, "trip_creation_idempotency"), r.queryTimeout)
 	defer cancel()
 	var claimedKey uuid.UUID
 	err = transaction.Executor(ctx, r.pool).QueryRow(queryCtx, query, args...).Scan(&claimedKey)
@@ -69,7 +70,7 @@ func (r *Repository) GetCreateTripIdempotency(
 	if err != nil {
 		return model.CreateTripIdempotency{}, fmt.Errorf("build get create trip idempotency: %w", err)
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
+	queryCtx, cancel := context.WithTimeout(postgres.WithCollection(ctx, "trip_creation_idempotency"), r.queryTimeout)
 	defer cancel()
 	var result model.CreateTripIdempotency
 	if err := transaction.Executor(ctx, r.pool).QueryRow(queryCtx, query, args...).Scan(

@@ -39,6 +39,8 @@ linters:
           files:
             - "**/internal/domain/**"
           deny:
+            - pkg: github.com/gmlazutin/avito-go-template/internal/api/httpv1/gen
+              desc: домен не знает про сгенерированный HTTP API
             - pkg: net/http
               desc: домен не знает про транспорт
             - pkg: github.com/go-chi/chi
@@ -53,6 +55,8 @@ linters:
           files:
             - "**/internal/usecase/**"
           deny:
+            - pkg: github.com/gmlazutin/avito-go-template/internal/api/httpv1/gen
+              desc: usecase не знает про сгенерированный HTTP API
             - pkg: net/http
               desc: usecase не знает про транспорт
             - pkg: github.com/go-chi/chi

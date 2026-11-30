@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	domaintrip "github.com/gmlazutin/avito-go-template/internal/domain/trip"
+	"github.com/gmlazutin/avito-go-template/internal/infra/postgres"
 	"github.com/gmlazutin/avito-go-template/internal/infra/postgres/transaction"
 )
 
@@ -61,7 +62,7 @@ func (r *Repository) CountActive(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("build count active trips: %w", err)
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
+	queryCtx, cancel := context.WithTimeout(postgres.WithCollection(ctx, "trips"), r.queryTimeout)
 	defer cancel()
 	var count int64
 	if err := transaction.Executor(ctx, r.pool).QueryRow(queryCtx, query, args...).Scan(&count); err != nil {
@@ -129,7 +130,7 @@ func (r *Repository) AddStatusHistory(
 	if err != nil {
 		return fmt.Errorf("build insert status history: %w", err)
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
+	queryCtx, cancel := context.WithTimeout(postgres.WithCollection(ctx, "trip_status_history"), r.queryTimeout)
 	defer cancel()
 	if _, err := transaction.Executor(ctx, r.pool).Exec(queryCtx, query, args...); err != nil {
 		return fmt.Errorf("insert status history: %w", err)
@@ -138,7 +139,7 @@ func (r *Repository) AddStatusHistory(
 }
 
 func (r *Repository) queryTrip(ctx context.Context, query string, args ...any) (domaintrip.Trip, error) {
-	queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
+	queryCtx, cancel := context.WithTimeout(postgres.WithCollection(ctx, "trips"), r.queryTimeout)
 	defer cancel()
 	return scanTrip(transaction.Executor(ctx, r.pool).QueryRow(queryCtx, query, args...))
 }
