@@ -30,7 +30,6 @@ import (
 	tripcreate "github.com/gmlazutin/avito-go-template/internal/usecase/trip/create"
 	tripfinish "github.com/gmlazutin/avito-go-template/internal/usecase/trip/finish"
 	tripget "github.com/gmlazutin/avito-go-template/internal/usecase/trip/get"
-	positioncreate "github.com/gmlazutin/avito-go-template/internal/usecase/trip/position/create"
 	positionlist "github.com/gmlazutin/avito-go-template/internal/usecase/trip/position/list"
 )
 
@@ -108,7 +107,7 @@ func newTripHTTPFixture(t *testing.T) (*pgxpool.Pool, http.Handler, uuid.UUID) {
 		tripcreatehandler.NewHandler(tripcreate.New(repository, txManager, clock, httpTestIDs{}, logger, metrics)),
 		tripgethandler.NewHandler(tripget.New(repository)),
 		tripfinishhandler.NewHandler(tripfinish.New(repository, txManager, clock, logger, metrics)),
-		positioncreatehandler.NewHandler(positioncreate.New(repository, txManager, clock)),
+		positioncreatehandler.NewHandler(newPositionUseCase(t, repository, txManager)),
 		positionlisthandler.NewHandler(positionlist.New(repository)),
 		pool,
 		integrationTimeout,

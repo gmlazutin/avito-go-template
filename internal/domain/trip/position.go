@@ -6,7 +6,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// Position is a recorded route point. ID is assigned by the database on insert.
 type Position struct {
 	ID          int64
 	TripID      uuid.UUID
@@ -14,7 +13,14 @@ type Position struct {
 	RecordedAt  time.Time
 }
 
-// CheckPositionAllowed keeps the rule for accepting route points in the domain.
+func (t Trip) NeedsPosition(now time.Time, staleAfter time.Duration) bool {
+	since := t.state.StartedAt
+	if t.state.LastPositionAt != nil {
+		since = *t.state.LastPositionAt
+	}
+	return t.state.Status == StatusActive && since.Before(now.Add(-staleAfter))
+}
+
 func (t Trip) CheckPositionAllowed() error {
 	if t.state.Status != StatusActive {
 		return ErrTripCompleted
@@ -22,8 +28,6 @@ func (t Trip) CheckPositionAllowed() error {
 	return nil
 }
 
-// NewPosition validates device data against the caller's clock.
-// Old points are allowed: devices may upload their offline history.
 func NewPosition(tripID uuid.UUID, coordinates Coordinates, recordedAt, now time.Time) (Position, error) {
 	if tripID == uuid.Nil {
 		return Position{}, validationError("trip_id", "must not be empty")

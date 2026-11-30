@@ -34,6 +34,48 @@ func TestPositionAllowedOnlyWhileActive(t *testing.T) {
 	}
 }
 
+func TestNeedsPosition(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name                     string
+		started, last            time.Duration
+		hasLast, completed, want bool
+	}{
+		{name: "no points and stale", started: -2 * time.Minute, want: true},
+		{name: "no points and fresh", started: -30 * time.Second},
+		{name: "exact boundary", started: -time.Minute},
+		{name: "fresh coordinate", started: -time.Hour, last: -time.Second, hasLast: true},
+		{name: "stale coordinate", started: -time.Hour, last: -2 * time.Minute, hasLast: true, want: true},
+		{name: "completed", started: -time.Hour, completed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trip, err := domaintrip.New(uuid.New(), domaintrip.NewTrip{UserID: uuid.New(), DriverID: uuid.New()}, now.Add(tc.started))
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := trip.State()
+			if tc.hasLast {
+				last := now.Add(tc.last)
+				state.LastPositionAt = &last
+			}
+			trip, err = domaintrip.Restore(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.completed {
+				if err := trip.Finish(now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := trip.NeedsPosition(now, time.Minute); got != tc.want {
+				t.Fatalf("expected %t, got %t", tc.want, got)
+			}
+		})
+	}
+}
+
 func TestNewPosition(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC)

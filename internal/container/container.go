@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/gmlazutin/avito-go-template/internal/config"
+	"github.com/gmlazutin/avito-go-template/internal/gateway/push"
 	"github.com/gmlazutin/avito-go-template/internal/http/router"
 	tripcreatehandler "github.com/gmlazutin/avito-go-template/internal/http/trip/create"
 	tripfinishhandler "github.com/gmlazutin/avito-go-template/internal/http/trip/finish"
@@ -27,6 +28,7 @@ import (
 	tripget "github.com/gmlazutin/avito-go-template/internal/usecase/trip/get"
 	positioncreate "github.com/gmlazutin/avito-go-template/internal/usecase/trip/position/create"
 	positionlist "github.com/gmlazutin/avito-go-template/internal/usecase/trip/position/list"
+	"github.com/gmlazutin/avito-go-template/internal/worker/positions"
 )
 
 const ServiceName = "trip-service"
@@ -95,6 +97,12 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("create trip metrics: %w", err)
 	}
 	txManager := transaction.NewManager(pool, cfg.DatabaseQueryTimeout)
+	positionWorker, pushClient, positionMetrics, err := newPositionWorker(cfg, repository, logger, providers)
+	if err != nil {
+		pool.Close()
+		shutdownProviders(ctx, providers, cfg.ShutdownTimeout)
+		return nil, err
+	}
 	clock := systemClock{}
 	createUseCase := tripcreate.New(repository, txManager, clock, uuidGenerator{}, logger, tripMetrics)
 	getUseCase := tripget.New(repository)
@@ -103,13 +111,14 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		tripcreatehandler.NewHandler(createUseCase),
 		tripgethandler.NewHandler(getUseCase),
 		tripfinishhandler.NewHandler(finishUseCase),
-		positioncreatehandler.NewHandler(positioncreate.New(repository, txManager, clock)),
+		positioncreatehandler.NewHandler(positioncreate.New(repository, txManager, clock, positionWorker, positionMetrics)),
 		positionlisthandler.NewHandler(positionlist.New(repository)),
 		pool,
 		cfg.DatabaseQueryTimeout,
 	)
 	httpHandler, err := router.New(server, logger, providers.TracerProvider(), providers.MeterProvider())
 	if err != nil {
+		pushClient.Close()
 		pool.Close()
 		shutdownProviders(ctx, providers, cfg.ShutdownTimeout)
 		return nil, fmt.Errorf("create HTTP router: %w", err)
@@ -119,6 +128,8 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		logger:    logger,
 		pool:      pool,
 		telemetry: providers,
+		positions: positionWorker,
+		push:      pushClient,
 		server: &http.Server{
 			Addr:              cfg.HTTPAddr,
 			Handler:           httpHandler,
@@ -133,6 +144,34 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 
 func BootstrapLogger() *slog.Logger {
 	return telemetry.NewLogger(ServiceName, slog.LevelInfo)
+}
+
+func newPositionWorker(cfg *config.Config, repository *triprepository.Repository, logger *slog.Logger, providers *telemetry.Providers) (*positions.Worker, *push.Client, *telemetry.PositionMetrics, error) {
+	metrics, err := telemetry.NewPositionMetrics(providers.MeterProvider())
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	client, err := push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	worker, err := positions.New(positions.Config{
+		CheckInterval:  cfg.PositionCheckInterval,
+		StaleAfter:     cfg.PositionStaleAfter,
+		RequestTimeout: cfg.PushRequestTimeout,
+		Workers:        cfg.PositionWorkers,
+		QueueSize:      cfg.PositionQueueSize,
+		ScanBatchSize:  cfg.PositionScanBatchSize,
+	}, repository, client, positions.RealClock{}, logger, metrics, providers.TracerProvider().Tracer("trip-service/positions"))
+	if err != nil {
+		client.Close()
+		return nil, nil, nil, err
+	}
+	if err := metrics.ObserveState(worker.QueueSize, worker.ActiveWorkers); err != nil {
+		client.Close()
+		return nil, nil, nil, err
+	}
+	return worker, client, metrics, nil
 }
 
 func shutdownProviders(ctx context.Context, providers *telemetry.Providers, timeout time.Duration) {

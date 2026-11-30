@@ -31,16 +31,16 @@ func TestPriorityAndEviction(t *testing.T) {
 	t.Parallel()
 	q := queue(t, 2)
 	fresh, old, oldest := taskAt(0), taskAt(-time.Hour), taskAt(-2*time.Hour)
-	q.Enqueue(fresh)
-	q.Enqueue(old)
-	result := q.Enqueue(oldest)
+	q.Enqueue(positions.Task{Trip: fresh})
+	q.Enqueue(positions.Task{Trip: old})
+	result := q.Enqueue(positions.Task{Trip: oldest})
 	if result.Status != positions.Queued || result.Evicted == nil || result.Evicted.Trip.TripID != fresh.TripID {
 		t.Fatalf("wrong eviction: %+v", result)
 	}
-	if q.Enqueue(fresh).Status != positions.Dropped {
+	if q.Enqueue(positions.Task{Trip: fresh}).Status != positions.Dropped {
 		t.Fatal("fresh task should be dropped")
 	}
-	if q.Enqueue(old).Status != positions.Duplicate {
+	if q.Enqueue(positions.Task{Trip: old}).Status != positions.Duplicate {
 		t.Fatal("duplicate")
 	}
 	q.Close()
@@ -54,7 +54,7 @@ func TestPriorityAndEviction(t *testing.T) {
 	if _, ok := q.Next(); ok {
 		t.Fatal("closed queue did not drain")
 	}
-	if q.Enqueue(fresh).Status != positions.Closed {
+	if q.Enqueue(positions.Task{Trip: fresh}).Status != positions.Closed {
 		t.Fatal("accepted after close")
 	}
 }
@@ -63,23 +63,23 @@ func TestCancelAndOldCompletion(t *testing.T) {
 	t.Parallel()
 	q := queue(t, 1)
 	trip := taskAt(0)
-	q.Enqueue(trip)
+	q.Enqueue(positions.Task{Trip: trip})
 	if !q.Cancel(trip.TripID) || q.Len() != 0 {
 		t.Fatal("cancel did not free capacity")
 	}
-	q.Enqueue(trip)
+	q.Enqueue(positions.Task{Trip: trip})
 	old, _ := q.Next()
 	if q.Cancel(trip.TripID) {
 		t.Fatal("in-flight request must remain registered")
 	}
-	if q.Enqueue(trip).Status != positions.Duplicate {
+	if q.Enqueue(positions.Task{Trip: trip}).Status != positions.Duplicate {
 		t.Fatal("in-flight duplicate")
 	}
 	q.Done(old)
-	q.Enqueue(trip)
+	q.Enqueue(positions.Task{Trip: trip})
 	current, _ := q.Next()
 	q.Done(old)
-	if q.Enqueue(trip).Status != positions.Duplicate {
+	if q.Enqueue(positions.Task{Trip: trip}).Status != positions.Duplicate {
 		t.Fatal("old completion removed new task")
 	}
 	q.Done(current)
@@ -96,7 +96,7 @@ func TestWakeAndAbort(t *testing.T) {
 		t.Fatal("closed empty queue returned work")
 	}
 	q = queue(t, 1)
-	q.Enqueue(taskAt(0))
+	q.Enqueue(positions.Task{Trip: taskAt(0)})
 	q.Abort()
 	if q.Len() != 0 {
 		t.Fatal("abort did not clear queue")
@@ -116,7 +116,7 @@ func TestConcurrentQueue(t *testing.T) {
 	for range 20 {
 		trip := taskAt(0)
 		for range 5 {
-			producers.Go(func() { q.Enqueue(trip) })
+			producers.Go(func() { q.Enqueue(positions.Task{Trip: trip}) })
 		}
 	}
 	producers.Wait()
@@ -150,8 +150,8 @@ func TestTieOrder(t *testing.T) {
 	a, b := taskAt(0), taskAt(0)
 	a.TripID = uuid.MustParse("00000000-0000-0000-0000-000000000001")
 	b.TripID = uuid.MustParse("00000000-0000-0000-0000-000000000002")
-	q.Enqueue(b)
-	q.Enqueue(a)
+	q.Enqueue(positions.Task{Trip: b})
+	q.Enqueue(positions.Task{Trip: a})
 	q.Close()
 	first, _ := q.Next()
 	if first.Trip.TripID != a.TripID {

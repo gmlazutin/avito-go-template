@@ -31,6 +31,8 @@ func TestExecute(t *testing.T) {
 			repo := NewMocktripRepository(ctrl)
 			tx := NewMocktxManager(ctrl)
 			clock := NewMockclock(ctrl)
+			pending := NewMockpendingRequests(ctrl)
+			metrics := NewMockpositionMetrics(ctrl)
 			now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 			id := uuid.New()
 			trip, err := domaintrip.New(id, domaintrip.NewTrip{UserID: uuid.New(), DriverID: uuid.New()}, now)
@@ -88,7 +90,11 @@ func TestExecute(t *testing.T) {
 			if scenario == commitError {
 				wantErr = failure
 			}
-			result, err := positioncreate.New(repo, tx, clock).Execute(context.Background(), id, domaintrip.Coordinates{}, now)
+			if wantErr == nil {
+				pending.EXPECT().Cancel(gomock.Any(), id)
+				metrics.EXPECT().PositionSaved(gomock.Any())
+			}
+			result, err := positioncreate.New(repo, tx, clock, pending, metrics).Execute(context.Background(), id, domaintrip.Coordinates{}, now)
 			if !errors.Is(err, wantErr) {
 				t.Fatalf("expected %v, got %v", wantErr, err)
 			}
@@ -110,7 +116,7 @@ func TestValidationBeforeTransaction(t *testing.T) {
 	clock := NewMockclock(ctrl)
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now)
-	_, err := positioncreate.New(repo, tx, clock).Execute(context.Background(), uuid.New(), domaintrip.Coordinates{Latitude: 91}, now)
+	_, err := positioncreate.New(repo, tx, clock, NewMockpendingRequests(ctrl), NewMockpositionMetrics(ctrl)).Execute(context.Background(), uuid.New(), domaintrip.Coordinates{Latitude: 91}, now)
 	var validation *domaintrip.ValidationError
 	if !errors.As(err, &validation) {
 		t.Fatalf("expected validation error, got %v", err)

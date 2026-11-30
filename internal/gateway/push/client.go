@@ -76,7 +76,6 @@ func (c *Client) RequestPosition(ctx context.Context, driverID, tripID uuid.UUID
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusAccepted {
-		// Discard a bounded body for connection reuse, without leaking provider details.
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxResponseSize))
 		return &HTTPError{StatusCode: response.StatusCode}
 	}

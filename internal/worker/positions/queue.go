@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gmlazutin/avito-go-template/internal/model"
 )
@@ -20,11 +21,11 @@ const (
 	Closed    EnqueueStatus = "closed"
 )
 
-// Task is a value copy; modifying it cannot mutate the queue.
 type (
 	Task struct {
-		Trip  model.StaleTrip
-		Token uint64
+		Trip     model.StaleTrip
+		Token    uint64
+		scanSpan trace.SpanContext
 	}
 	EnqueueResult struct {
 		Status  EnqueueStatus
@@ -87,7 +88,8 @@ func NewQueue(capacity int) (*Queue, error) {
 	return q, nil
 }
 
-func (q *Queue) Enqueue(trip model.StaleTrip) EnqueueResult {
+func (q *Queue) Enqueue(task Task) EnqueueResult {
+	trip := task.Trip
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
@@ -113,14 +115,14 @@ func (q *Queue) Enqueue(trip model.StaleTrip) EnqueueResult {
 		result.Evicted = &evicted
 	}
 	q.nextToken++
-	item := &entry{task: Task{Trip: trip, Token: q.nextToken}}
+	task.Token = q.nextToken
+	item := &entry{task: task}
 	heap.Push(&q.pending, item)
 	q.entries[trip.TripID] = item
 	q.ready.Signal()
 	return result
 }
 
-// Next blocks without polling. Close permits draining; Abort discards pending work.
 func (q *Queue) Next() (Task, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -131,7 +133,6 @@ func (q *Queue) Next() (Task, bool) {
 		return Task{}, false
 	}
 	item := heap.Pop(&q.pending).(*entry)
-	// Keep the entry while processing to deduplicate against in-flight work.
 	return item.task, true
 }
 

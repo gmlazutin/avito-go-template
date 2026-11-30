@@ -15,8 +15,6 @@ import (
 
 const staleSinceExpression = "COALESCE(last_position_at, started_at)"
 
-// ScanStale reads bounded pages from one snapshot. The callback must return
-// false to stop early. It runs after the page's rows have been closed.
 func (r *Repository) ScanStale(ctx context.Context, now time.Time, staleAfter time.Duration, batchSize int, consumeBatch func([]model.StaleTrip) bool) (resultErr error) {
 	if staleAfter <= 0 || batchSize <= 0 || consumeBatch == nil {
 		return fmt.Errorf("scan stale trips: positive threshold, positive batch size and callback are required")

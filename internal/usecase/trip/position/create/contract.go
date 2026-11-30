@@ -19,5 +19,9 @@ type (
 	txManager interface {
 		Do(context.Context, func(context.Context) error) error
 	}
-	clock interface{ Now() time.Time }
+	clock           interface{ Now() time.Time }
+	pendingRequests interface {
+		Cancel(context.Context, uuid.UUID)
+	}
+	positionMetrics interface{ PositionSaved(context.Context) }
 )

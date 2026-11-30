@@ -14,10 +14,12 @@ type UseCase struct {
 	repository tripRepository
 	txManager  txManager
 	clock      clock
+	pending    pendingRequests
+	metrics    positionMetrics
 }
 
-func New(repository tripRepository, txManager txManager, clock clock) *UseCase {
-	return &UseCase{repository: repository, txManager: txManager, clock: clock}
+func New(repository tripRepository, txManager txManager, clock clock, pending pendingRequests, metrics positionMetrics) *UseCase {
+	return &UseCase{repository: repository, txManager: txManager, clock: clock, pending: pending, metrics: metrics}
 }
 
 func (uc *UseCase) Execute(ctx context.Context, id uuid.UUID, coordinates domaintrip.Coordinates, recordedAt time.Time) (domaintrip.Position, error) {
@@ -46,5 +48,7 @@ func (uc *UseCase) Execute(ctx context.Context, id uuid.UUID, coordinates domain
 	if err != nil {
 		return domaintrip.Position{}, fmt.Errorf("create position: %w", err)
 	}
+	uc.pending.Cancel(ctx, id)
+	uc.metrics.PositionSaved(ctx)
 	return saved, nil
 }

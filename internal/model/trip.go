@@ -6,7 +6,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// StaleTrip is the minimal snapshot needed to schedule a position request.
 type StaleTrip struct {
 	TripID     uuid.UUID
 	DriverID   uuid.UUID

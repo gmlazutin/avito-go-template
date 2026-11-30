@@ -163,3 +163,75 @@ func (mr *MockclockMockRecorder) Now() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Now", reflect.TypeOf((*Mockclock)(nil).Now))
 }
+
+// MockpendingRequests is a mock of pendingRequests interface.
+type MockpendingRequests struct {
+	ctrl     *gomock.Controller
+	recorder *MockpendingRequestsMockRecorder
+	isgomock struct{}
+}
+
+// MockpendingRequestsMockRecorder is the mock recorder for MockpendingRequests.
+type MockpendingRequestsMockRecorder struct {
+	mock *MockpendingRequests
+}
+
+// NewMockpendingRequests creates a new mock instance.
+func NewMockpendingRequests(ctrl *gomock.Controller) *MockpendingRequests {
+	mock := &MockpendingRequests{ctrl: ctrl}
+	mock.recorder = &MockpendingRequestsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpendingRequests) EXPECT() *MockpendingRequestsMockRecorder {
+	return m.recorder
+}
+
+// Cancel mocks base method.
+func (m *MockpendingRequests) Cancel(arg0 context.Context, arg1 uuid.UUID) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Cancel", arg0, arg1)
+}
+
+// Cancel indicates an expected call of Cancel.
+func (mr *MockpendingRequestsMockRecorder) Cancel(arg0, arg1 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cancel", reflect.TypeOf((*MockpendingRequests)(nil).Cancel), arg0, arg1)
+}
+
+// MockpositionMetrics is a mock of positionMetrics interface.
+type MockpositionMetrics struct {
+	ctrl     *gomock.Controller
+	recorder *MockpositionMetricsMockRecorder
+	isgomock struct{}
+}
+
+// MockpositionMetricsMockRecorder is the mock recorder for MockpositionMetrics.
+type MockpositionMetricsMockRecorder struct {
+	mock *MockpositionMetrics
+}
+
+// NewMockpositionMetrics creates a new mock instance.
+func NewMockpositionMetrics(ctrl *gomock.Controller) *MockpositionMetrics {
+	mock := &MockpositionMetrics{ctrl: ctrl}
+	mock.recorder = &MockpositionMetricsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpositionMetrics) EXPECT() *MockpositionMetricsMockRecorder {
+	return m.recorder
+}
+
+// PositionSaved mocks base method.
+func (m *MockpositionMetrics) PositionSaved(arg0 context.Context) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "PositionSaved", arg0)
+}
+
+// PositionSaved indicates an expected call of PositionSaved.
+func (mr *MockpositionMetricsMockRecorder) PositionSaved(arg0 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PositionSaved", reflect.TypeOf((*MockpositionMetrics)(nil).PositionSaved), arg0)
+}

@@ -5,6 +5,8 @@ package trip_test
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -13,44 +15,40 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	domaintrip "github.com/gmlazutin/avito-go-template/internal/domain/trip"
 	"github.com/gmlazutin/avito-go-template/internal/infra/postgres/transaction"
+	"github.com/gmlazutin/avito-go-template/internal/infra/telemetry"
 	"github.com/gmlazutin/avito-go-template/internal/model"
 	triprepository "github.com/gmlazutin/avito-go-template/internal/repository/trip"
+	positioncreate "github.com/gmlazutin/avito-go-template/internal/usecase/trip/position/create"
+	"github.com/gmlazutin/avito-go-template/internal/worker/positions"
 )
 
 func TestPositionStorageAndRollback(t *testing.T) {
 	t.Parallel()
 	pool, repo, tx := newPositionsRepository(t)
+	useCase := newPositionUseCase(t, repo, tx)
 	value := newTrip(t, uuid.New())
 	if _, err := repo.Create(context.Background(), value); err != nil {
 		t.Fatal(err)
 	}
 	id := value.State().ID
-	now := time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	times := []time.Time{now, now.Add(-time.Hour), now}
-	var saved []domaintrip.Position
+	saved := make([]domaintrip.Position, 0, len(times))
 	for _, at := range times {
 		point, err := domaintrip.NewPosition(id, domaintrip.Coordinates{}, at, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = tx.Do(context.Background(), func(ctx context.Context) error {
-			if _, err := repo.GetForUpdate(ctx, id); err != nil {
-				return err
-			}
-			result, err := repo.CreatePosition(ctx, point)
-			if err != nil {
-				return err
-			}
-			saved = append(saved, result)
-			_, err = repo.UpdateLastPositionAt(ctx, id, at)
-			return err
-		})
+		result, err := useCase.Execute(context.Background(), id, point.Coordinates, at)
 		if err != nil {
 			t.Fatal(err)
 		}
+		saved = append(saved, result)
 	}
 	stored, err := repo.Get(context.Background(), id)
 	if err != nil {
@@ -66,17 +64,12 @@ func TestPositionStorageAndRollback(t *testing.T) {
 	if len(points) != 3 || points[0].ID != saved[1].ID || points[1].ID != saved[0].ID || points[2].ID != saved[2].ID {
 		t.Fatalf("unexpected route order: %+v", points)
 	}
-	sentinel := errors.New("force transaction rollback")
-	err = tx.Do(context.Background(), func(ctx context.Context) error {
-		if _, err := repo.CreatePosition(ctx, domaintrip.Position{TripID: id, RecordedAt: now.Add(time.Minute)}); err != nil {
-			return err
-		}
-		if _, err := repo.UpdateLastPositionAt(ctx, id, now.Add(time.Minute)); err != nil {
-			return err
-		}
-		return sentinel
-	})
-	if !errors.Is(err, sentinel) {
+	if _, err := pool.Exec(context.Background(), "ALTER TABLE trips ADD CONSTRAINT position_update_failure CHECK (last_position_at IS NULL) NOT VALID"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = useCase.Execute(context.Background(), id, domaintrip.Coordinates{}, now.Add(time.Minute))
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
 		t.Fatalf("unexpected transaction error: %v", err)
 	}
 	points, err = repo.ListPositions(context.Background(), id)
@@ -111,7 +104,6 @@ func TestScanStaleBatchesAndSnapshot(t *testing.T) {
 		sizes = append(sizes, len(batch))
 		seen = append(seen, batch...)
 		if len(sizes) == 1 {
-			// Move an already-read row beyond the cursor, but keep it stale.
 			_, callbackErr = pool.Exec(context.Background(), "UPDATE trips SET last_position_at=$1 WHERE id=$2", now.Add(-2*time.Minute), batch[0].TripID)
 		}
 		return callbackErr == nil
@@ -221,6 +213,27 @@ func newPositionsRepository(t *testing.T) (*pgxpool.Pool, *triprepository.Reposi
 	return pool, triprepository.NewRepository(pool, integrationTimeout), transaction.NewManager(pool, integrationTimeout)
 }
 
+func newPositionUseCase(t *testing.T, repository *triprepository.Repository, tx *transaction.Manager) *positioncreate.UseCase {
+	t.Helper()
+	metrics, err := telemetry.NewPositionMetrics(metricnoop.NewMeterProvider())
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	worker, err := positions.New(positions.Config{
+		CheckInterval:  30 * time.Second,
+		StaleAfter:     time.Minute,
+		RequestTimeout: time.Second,
+		Workers:        1,
+		QueueSize:      10,
+		ScanBatchSize:  100,
+	}, repository, nil, positions.RealClock{}, logger, metrics, tracenoop.NewTracerProvider().Tracer("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return positioncreate.New(repository, tx, positions.RealClock{}, worker, metrics)
+}
+
 func seedPollingTrips(t *testing.T, pool *pgxpool.Pool, n int, startedAt time.Time) []uuid.UUID {
 	t.Helper()
 	ids := make([]uuid.UUID, n)
@@ -308,7 +321,6 @@ func TestStaleIndexPlans(t *testing.T) {
 		if !strings.Contains(query.sql, "status = 'active'") {
 			t.Fatal("partial-index predicate must remain constant in generic plans")
 		}
-		// Explain exactly the SQL and parameters executed by the repository.
 		rows, err := pool.Query(context.Background(), "EXPLAIN (ANALYZE, BUFFERS) "+query.sql, query.args...)
 		if err != nil {
 			t.Fatal(err)

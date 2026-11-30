@@ -19,7 +19,6 @@ func decodeRequest(w http.ResponseWriter, r *http.Request) (httpv1gen.CreateTrip
 		return httpv1gen.CreateTripPositionJSONRequestBody{}, errors.New("Content-Type must be application/json")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
-	// Pointers distinguish required zero coordinates from missing or null values.
 	var wire struct {
 		Coordinates *struct {
 			Latitude  *float64 `json:"latitude"`

@@ -55,8 +55,6 @@ func (r *Repository) UpdateLastPositionAt(ctx context.Context, tripID uuid.UUID,
 	return value, nil
 }
 
-// ListPositions returns an empty slice when there are no points.
-// The usecase checks trip existence separately.
 func (r *Repository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]domaintrip.Position, error) {
 	query, args, err := sqlBuilder.Select("id", "trip_id", "latitude", "longitude", "recorded_at").
 		From("trip_positions").

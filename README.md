@@ -1,8 +1,8 @@
 # TripGo Trip Service
 
-HTTP-сервис создаёт, возвращает и завершает поездки, хранит их в PostgreSQL и ведёт
-историю статусов. Во второй лабораторной API не изменился: код разделён на слои,
-покрыт тестами и инструментирован через OpenTelemetry.
+HTTP-сервис ведёт поездки и их маршруты в PostgreSQL. Если активная поездка долго
+не присылает координаты, фоновый пул запрашивает их у устройства через Push Service.
+Код разделён на слои, покрыт тестами и инструментирован через OpenTelemetry.
 
 ## Возможности
 
@@ -11,6 +11,8 @@ HTTP-сервис создаёт, возвращает и завершает п�
 - атомарная запись поездки и истории статуса;
 - защита от двух активных поездок одного водителя и конкурентное завершение;
 - идемпотентное создание по `Idempotency-Key`;
+- сохранение координат и получение маршрута;
+- опрос устаревших поездок батчами через ограниченную приоритетную очередь;
 - RFC 9457 `application/problem+json` со стабильными кодами;
 - JSON-логи `slog`, HTTP/DB-трейсы и метрики;
 - liveness `/health`, readiness `/ready` и graceful shutdown.
@@ -21,14 +23,15 @@ HTTP-сервис создаёт, возвращает и завершает п�
 
 ```bash
 tripgoctl cluster start          # один раз на машине
-tripgoctl environment start      # PostgreSQL + observability
+tripgoctl environment start      # PostgreSQL + observability + Push Service
 tripgoctl connect                # адреса и URL Jaeger/Grafana/Prometheus
 make migrate
 make run
 ```
 
 `environment start` создаёт `.env`; Makefile подключает его и экспортирует переменные.
-Адреса PostgreSQL и OTLP в коде не захардкожены.
+Адреса PostgreSQL, OTLP и Push Service приходят из env. В `environment.toml` выбрана
+лабораторная 3; `PUSH_HTTP_URL` берётся из созданного `tripgoctl` файла `.env`.
 
 ```bash
 curl -fsS http://localhost:8080/health
@@ -42,6 +45,8 @@ curl -fsS http://localhost:8080/ready
 | `POST` | `/api/v1/trips` | `201` / `200` | создать поездку или вернуть идемпотентный повтор |
 | `GET` | `/api/v1/trips/{tripId}` | `200` | получить поездку |
 | `POST` | `/api/v1/trips/{tripId}/finish` | `200` | завершить поездку |
+| `POST` | `/api/v1/trips/{tripId}/positions` | `201` | сохранить координату |
+| `GET` | `/api/v1/trips/{tripId}/positions` | `200` | получить маршрут |
 | `GET` | `/health` | `200` | liveness |
 | `GET` | `/ready` | `200` / `503` | readiness PostgreSQL |
 
@@ -60,6 +65,8 @@ internal/http/trip        HTTP handler на действие
 internal/http/domainerror единый domain error -> status + Problem
 internal/http/middleware  Recover -> Tracing -> Logging -> Metrics
 internal/repository/trip  SQL-реализация repository
+internal/worker/positions сканер, приоритетная очередь, фиксированный пул
+internal/gateway/push     HTTP-клиент Push Service
 internal/infra/postgres   pool и transaction manager
 internal/infra/telemetry  slog, OTel providers и instruments
 internal/api/httpv1/gen   OpenAPI-код
@@ -95,6 +102,56 @@ Usecase возвращает доменную ошибку, обёрнутую `
 - partial unique index атомарно защищает от двух активных поездок;
 - finish берёт строку `FOR UPDATE`, меняет домен и пишет историю в одной транзакции;
 - `Idempotency-Key`, поездка и история также записываются атомарно.
+- координата и `last_position_at` сохраняются в одной транзакции под `FOR UPDATE`;
+- SQL `GREATEST` не позволяет старой точке уменьшить `last_position_at`;
+- отмена ожидающего push и метрика сохранения выполняются после успешного commit.
+
+## Опрос устаревших поездок
+
+```text
+ticker → сканер → приоритетная очередь → фиксированный пул → Push Service
+                        ↑
+             отмена после commit координаты
+```
+
+Сканер запускается по тикеру, обходы не накладываются. SQL выбирает только активные
+поездки без свежих координат: отсчёт идёт от `last_position_at`, а до первой точки —
+от `started_at`. Чтение идёт батчами в одном repeatable-read snapshot. Продолжение
+по `(COALESCE(last_position_at, started_at), id)` не использует `OFFSET`.
+
+Очередь на `container/heap` первой отдаёт самую давно молчащую поездку; UUID задаёт
+порядок при одинаковом времени. При заполнении более старая задача вытесняет самую
+свежую, иначе новая задача дропается. Первый дроп, включая вытеснение, останавливает
+обход на этом тике. Постановка не ждёт свободного места. Дроп учитывается в метрике
+и логе `Warn`; поездка остаётся в БД и снова участвует в следующей проверке.
+
+Дедупликация действует для ожидающих и уже обрабатываемых задач. Приход координаты
+удаляет ожидающую задачу; отправляемый HTTP-запрос продолжает выполняться. Перед push
+воркер перечитывает поездку и пропускает завершённую или уже свежую: это также
+закрывает случай, когда сканер прочитал старый snapshot до сохранения координаты.
+
+Для запроса используется `kind=REQUEST_POSITION`, получатель — водитель, в `data`
+передаётся `trip_id`. Каждая задача ограничена `PUSH_REQUEST_TIMEOUT`, клиент имеет
+собственные HTTP-таймауты. На задачу приходится одна попытка. Ошибка не останавливает
+воркер; повторная постановка возможна на следующем тике. Время отправки в БД и памяти
+не хранится, частоту проверок задаёт `POSITION_CHECK_INTERVAL`.
+
+| Переменная | Default | Назначение |
+|---|---|---|
+| `POSITION_CHECK_INTERVAL` | `30s` | период сканирования |
+| `POSITION_STALE_AFTER` | `60s` | порог устаревания координаты |
+| `POSITION_WORKERS` | `4` | число воркеров |
+| `POSITION_QUEUE_SIZE` | `100` | максимальное число ожидающих задач |
+| `POSITION_SCAN_BATCH_SIZE` | `100` | размер порции SQL-выборки |
+| `PUSH_HTTP_URL` | обязателен | базовый URL из `.env`, созданного `tripgoctl` |
+| `PUSH_REQUEST_TIMEOUT` | `1s` | таймаут задачи и HTTP-вызова |
+
+При остановке сначала HTTP перестаёт принимать запросы и дожидается текущих, затем
+останавливается сканер, очередь закрывается для постановки и воркеры дорабатывают её.
+После этого закрываются push-клиент и пул БД. Все шаги используют общий бюджет
+`SHUTDOWN_TIMEOUT`. При исчерпании бюджета ожидающие задачи удаляются, контексты
+исходящих вызовов отменяются, горутины завершаются; событие записывается в лог.
+После рестарта сканер снова читает БД, отдельное восстановление очереди не требуется.
 
 ## Observability
 
@@ -116,6 +173,17 @@ Prometheus или Grafana напрямую.
 - `http.server.request.duration`, `http.server.active_requests`;
 - `db.client.operation.duration`;
 - `tripgo.trips.created`, `tripgo.trips.completed`, `tripgo.trips.active`.
+- `tripgo.positions.saved`;
+- `tripgo.stale_checks{result=queued|duplicate|dropped}`;
+- `tripgo.stale_checks.rows_read`;
+- `tripgo.position_requests.queue.size`, `tripgo.position_requests.workers.active`;
+- `tripgo.position_requests{result=success|error|cancelled}`;
+- `tripgo.position_requests.duration{result=success|error}` в секундах.
+
+Каждая проверка создаёт `positions.scan`. Задача создаёт самостоятельный корневой
+span `positions.request` со span link на проверку; исходящий HTTP span Push Service
+вложен в него. Контекст передаётся через W3C TraceContext. Очередь и число занятых
+воркеров читаются gauges непосредственно из синхронизированного состояния компонента.
 
 `http.route` всегда содержит шаблон, а не UUID. Middleware выполняются так:
 
@@ -164,6 +232,10 @@ make test-integration
 Integration-тесты имеют build tag `integration`, используют уникальные UUID и удаляют свои
 данные. Отдельный сценарий нарушает constraint второй таблицы и проверяет полный
 rollback.
+
+Unit-тесты фонового компонента используют управляемый тикер и gomock, без
+`time.Sleep`. Проверяются батчи, дропы и вытеснение, дедупликация, отмена, размер пула,
+ошибки push, span links и shutdown; `goleak` проверяет утечки горутин.
 
 ## Ручная проверка observability
 
