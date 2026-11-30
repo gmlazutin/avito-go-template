@@ -14,6 +14,14 @@ type Position struct {
 	RecordedAt  time.Time
 }
 
+// CheckPositionAllowed keeps the rule for accepting route points in the domain.
+func (t Trip) CheckPositionAllowed() error {
+	if t.state.Status != StatusActive {
+		return ErrTripCompleted
+	}
+	return nil
+}
+
 // NewPosition validates device data against the caller's clock.
 // Old points are allowed: devices may upload their offline history.
 func NewPosition(tripID uuid.UUID, coordinates Coordinates, recordedAt, now time.Time) (Position, error) {

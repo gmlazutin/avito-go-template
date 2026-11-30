@@ -16,6 +16,24 @@ const (
 	positionLongitudeField = "coordinates.longitude"
 )
 
+func TestPositionAllowedOnlyWhileActive(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	trip, err := domaintrip.New(uuid.New(), domaintrip.NewTrip{UserID: uuid.New(), DriverID: uuid.New()}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trip.CheckPositionAllowed(); err != nil {
+		t.Fatalf("active trip: %v", err)
+	}
+	if err := trip.Finish(now); err != nil {
+		t.Fatal(err)
+	}
+	if err := trip.CheckPositionAllowed(); !errors.Is(err, domaintrip.ErrTripCompleted) {
+		t.Fatalf("completed trip: %v", err)
+	}
+}
+
 func TestNewPosition(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC)

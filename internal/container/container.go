@@ -16,6 +16,8 @@ import (
 	tripcreatehandler "github.com/gmlazutin/avito-go-template/internal/http/trip/create"
 	tripfinishhandler "github.com/gmlazutin/avito-go-template/internal/http/trip/finish"
 	tripgethandler "github.com/gmlazutin/avito-go-template/internal/http/trip/get"
+	positioncreatehandler "github.com/gmlazutin/avito-go-template/internal/http/trip/position/create"
+	positionlisthandler "github.com/gmlazutin/avito-go-template/internal/http/trip/position/list"
 	infrapostgres "github.com/gmlazutin/avito-go-template/internal/infra/postgres"
 	"github.com/gmlazutin/avito-go-template/internal/infra/postgres/transaction"
 	"github.com/gmlazutin/avito-go-template/internal/infra/telemetry"
@@ -23,6 +25,8 @@ import (
 	tripcreate "github.com/gmlazutin/avito-go-template/internal/usecase/trip/create"
 	tripfinish "github.com/gmlazutin/avito-go-template/internal/usecase/trip/finish"
 	tripget "github.com/gmlazutin/avito-go-template/internal/usecase/trip/get"
+	positioncreate "github.com/gmlazutin/avito-go-template/internal/usecase/trip/position/create"
+	positionlist "github.com/gmlazutin/avito-go-template/internal/usecase/trip/position/list"
 )
 
 const ServiceName = "trip-service"
@@ -99,6 +103,8 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		tripcreatehandler.NewHandler(createUseCase),
 		tripgethandler.NewHandler(getUseCase),
 		tripfinishhandler.NewHandler(finishUseCase),
+		positioncreatehandler.NewHandler(positioncreate.New(repository, txManager, clock)),
+		positionlisthandler.NewHandler(positionlist.New(repository)),
 		pool,
 		cfg.DatabaseQueryTimeout,
 	)
