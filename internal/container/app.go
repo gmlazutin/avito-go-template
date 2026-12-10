@@ -37,10 +37,11 @@ func (a *App) Run(ctx context.Context) error {
 	var listeners net.ListenConfig
 	listener, err := listeners.Listen(ctx, "tcp", a.grpcAddr)
 	if err != nil {
-		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.shutdownTimeout)
-		defer cancel()
-		a.closeResources(shutdownCtx)
-		return fmt.Errorf("listen gRPC: %w", err)
+		cleanupErr := withinShutdownBudget(ctx, a.shutdownTimeout, func(shutdownCtx context.Context) error {
+			a.closeResources(shutdownCtx)
+			return nil
+		})
+		return errors.Join(fmt.Errorf("listen gRPC: %w", err), cleanupErr)
 	}
 
 	background := context.WithoutCancel(ctx)
@@ -78,29 +79,45 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	stopPoll()
 	a.logger.InfoContext(background, "shutdown started")
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.shutdownTimeout)
-	defer cancel()
-	stopOnDeadline := context.AfterFunc(shutdownCtx, stopWork)
-	defer stopOnDeadline()
-
-	if err := a.shutdownServers(shutdownCtx); err != nil {
-		resultErr = errors.Join(resultErr, err)
+	shutdownErr := withinShutdownBudget(ctx, a.shutdownTimeout, func(shutdownCtx context.Context) error {
+		err := a.shutdownServers(shutdownCtx)
+		servers.Wait()
+		close(serverErrors)
+		for serveErr := range serverErrors {
+			err = errors.Join(err, serveErr)
+		}
+		if workerErr := a.positions.Shutdown(shutdownCtx); workerErr != nil {
+			err = errors.Join(err, fmt.Errorf("position worker shutdown: %w", workerErr))
+		}
+		select {
+		case <-consumerDone:
+		case <-shutdownCtx.Done():
+			return errors.Join(err, shutdownCtx.Err())
+		}
+		a.closeResources(shutdownCtx)
+		return err
+	})
+	if err := errors.Join(resultErr, shutdownErr); err != nil {
+		return err
 	}
-	servers.Wait()
-	close(serverErrors)
-	for err := range serverErrors {
-		resultErr = errors.Join(resultErr, err)
-	}
-	if err := a.positions.Shutdown(shutdownCtx); err != nil {
-		resultErr = errors.Join(resultErr, fmt.Errorf("position worker shutdown: %w", err))
-	}
-	<-consumerDone
-	a.closeResources(shutdownCtx)
-	if resultErr != nil {
-		return resultErr
-	}
-	a.logger.InfoContext(shutdownCtx, "shutdown completed")
+	a.logger.InfoContext(background, "shutdown completed")
 	return ctx.Err()
+}
+
+func withinShutdownBudget(ctx context.Context, timeout time.Duration, shutdown func(context.Context) error) error {
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- shutdown(shutdownCtx) }()
+	select {
+	case err := <-done:
+		if shutdownCtx.Err() == nil {
+			return err
+		}
+	case <-shutdownCtx.Done():
+	}
+	return fmt.Errorf("shutdown budget exhausted: %w", shutdownCtx.Err())
 }
 
 func (a *App) shutdownServers(ctx context.Context) error {

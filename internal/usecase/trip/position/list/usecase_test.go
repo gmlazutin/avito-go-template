@@ -46,9 +46,9 @@ func TestExecute(t *testing.T) {
 				if scenario == "list error" {
 					wantErr = failure
 				}
-				repo.EXPECT().ListPositions(gomock.Any(), id).Return(points, wantErr)
+				repo.EXPECT().ListPositions(gomock.Any(), id, domaintrip.PositionFilter{}).Return(points, wantErr)
 			}
-			result, err := positionlist.New(repo).Execute(context.Background(), id)
+			result, err := positionlist.New(repo).Execute(context.Background(), id, domaintrip.PositionFilter{})
 			if !errors.Is(err, wantErr) {
 				t.Fatalf("expected %v, got %v", wantErr, err)
 			}
@@ -59,5 +59,17 @@ func TestExecute(t *testing.T) {
 				t.Fatalf("unexpected route: %+v", result)
 			}
 		})
+	}
+}
+
+func TestExecuteRejectsReversedRange(t *testing.T) {
+	t.Parallel()
+	repo := NewMocktripRepository(gomock.NewController(t))
+	from := time.Now()
+	to := from.Add(-time.Hour)
+	_, err := positionlist.New(repo).Execute(t.Context(), uuid.New(), domaintrip.PositionFilter{From: &from, To: &to})
+	var invalid *domaintrip.ValidationError
+	if !errors.As(err, &invalid) || invalid.Field != "to" {
+		t.Fatalf("expected validation error for to, got %v", err)
 	}
 }

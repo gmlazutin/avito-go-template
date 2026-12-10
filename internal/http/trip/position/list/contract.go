@@ -10,5 +10,5 @@ import (
 )
 
 type useCase interface {
-	Execute(context.Context, uuid.UUID) ([]domaintrip.Position, error)
+	Execute(context.Context, uuid.UUID, domaintrip.PositionFilter) ([]domaintrip.Position, error)
 }

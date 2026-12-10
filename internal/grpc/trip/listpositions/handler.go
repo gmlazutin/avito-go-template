@@ -11,7 +11,7 @@ import (
 )
 
 type useCase interface {
-	Execute(context.Context, uuid.UUID) ([]domain.Position, error)
+	Execute(context.Context, uuid.UUID, domain.PositionFilter) ([]domain.Position, error)
 }
 
 type PositionLister struct{ useCase useCase }
@@ -23,7 +23,11 @@ func (h PositionLister) ListPositions(ctx context.Context, req *tripv1.ListPosit
 	if err != nil {
 		return nil, err
 	}
-	positions, err := h.useCase.Execute(ctx, id)
+	filter, err := wire.PositionFilter(req)
+	if err != nil {
+		return nil, err
+	}
+	positions, err := h.useCase.Execute(ctx, id, filter)
 	if err != nil {
 		return nil, err
 	}

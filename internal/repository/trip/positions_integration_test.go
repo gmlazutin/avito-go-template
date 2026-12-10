@@ -57,13 +57,14 @@ func TestPositionStorageAndRollback(t *testing.T) {
 	if at := stored.State().LastPositionAt; at == nil || !at.Equal(now) {
 		t.Fatalf("last position moved backwards: %v", at)
 	}
-	points, err := repo.ListPositions(context.Background(), id)
+	points, err := repo.ListPositions(context.Background(), id, domaintrip.PositionFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(points) != 3 || points[0].ID != saved[1].ID || points[1].ID != saved[0].ID || points[2].ID != saved[2].ID {
 		t.Fatalf("unexpected route order: %+v", points)
 	}
+	checkFilteredRoute(t, repo, id, now, saved)
 	if _, err := pool.Exec(context.Background(), "ALTER TABLE trips ADD CONSTRAINT position_update_failure CHECK (last_position_at IS NULL) NOT VALID"); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestPositionStorageAndRollback(t *testing.T) {
 	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
 		t.Fatalf("unexpected transaction error: %v", err)
 	}
-	points, err = repo.ListPositions(context.Background(), id)
+	points, err = repo.ListPositions(context.Background(), id, domaintrip.PositionFilter{})
 	if err != nil || len(points) != 3 {
 		t.Fatalf("point insert not rolled back: %v, %v", points, err)
 	}
@@ -80,7 +81,7 @@ func TestPositionStorageAndRollback(t *testing.T) {
 	if err != nil || stored.State().LastPositionAt == nil || !stored.State().LastPositionAt.Equal(now) {
 		t.Fatalf("timestamp not rolled back: %v", err)
 	}
-	empty, err := repo.ListPositions(context.Background(), uuid.New())
+	empty, err := repo.ListPositions(context.Background(), uuid.New(), domaintrip.PositionFilter{})
 	if err != nil || empty == nil || len(empty) != 0 {
 		t.Fatalf("expected empty slice: %v, %v", empty, err)
 	}
@@ -89,6 +90,20 @@ func TestPositionStorageAndRollback(t *testing.T) {
 	}
 	if err := pool.Ping(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func checkFilteredRoute(t *testing.T, repo *triprepository.Repository, id uuid.UUID, now time.Time, saved []domaintrip.Position) {
+	t.Helper()
+	from := now.Add(-time.Hour + time.Nanosecond)
+	filtered, err := repo.ListPositions(t.Context(), id, domaintrip.PositionFilter{From: &from, To: &now, Limit: 1})
+	if err != nil || len(filtered) != 1 || filtered[0].ID != saved[0].ID {
+		t.Fatalf("unexpected filtered route: %+v, %v", filtered, err)
+	}
+	to := now.Add(-time.Nanosecond)
+	filtered, err = repo.ListPositions(t.Context(), id, domaintrip.PositionFilter{To: &to})
+	if err != nil || len(filtered) != 1 || filtered[0].ID != saved[1].ID {
+		t.Fatalf("unexpected upper bound result: %+v, %v", filtered, err)
 	}
 }
 

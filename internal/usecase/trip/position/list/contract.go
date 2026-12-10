@@ -11,5 +11,5 @@ import (
 
 type tripRepository interface {
 	Get(context.Context, uuid.UUID) (domaintrip.Trip, error)
-	ListPositions(context.Context, uuid.UUID) ([]domaintrip.Position, error)
+	ListPositions(context.Context, uuid.UUID, domaintrip.PositionFilter) ([]domaintrip.Position, error)
 }

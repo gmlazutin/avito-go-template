@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gmlazutin/avito-go-template/internal/api/httpv1/gen"
+	domaintrip "github.com/gmlazutin/avito-go-template/internal/domain/trip"
 	"github.com/gmlazutin/avito-go-template/internal/http/domainerror"
 	"github.com/gmlazutin/avito-go-template/internal/http/response"
 	"github.com/gmlazutin/avito-go-template/internal/http/trip/position"
@@ -13,7 +14,7 @@ type Handler struct{ useCase useCase }
 
 func NewHandler(useCase useCase) *Handler { return &Handler{useCase: useCase} }
 func (h *Handler) Handle(w http.ResponseWriter, r *http.Request, id httpv1gen.TripId) {
-	points, err := h.useCase.Execute(r.Context(), id)
+	points, err := h.useCase.Execute(r.Context(), id, domaintrip.PositionFilter{})
 	if err != nil {
 		domainerror.Write(w, r, err)
 		return

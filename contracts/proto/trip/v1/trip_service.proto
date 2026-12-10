@@ -69,6 +69,9 @@ message AddPositionRequest {
 
 message ListPositionsRequest {
   string trip_id = 1;
+  google.protobuf.Timestamp from = 2;
+  google.protobuf.Timestamp to = 3;
+  int32 limit = 4;
 }
 
 message ListPositionsResponse {

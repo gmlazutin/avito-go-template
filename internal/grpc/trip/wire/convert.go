@@ -52,6 +52,30 @@ func NewTrip(req *tripv1.CreateTripRequest) (domain.NewTrip, error) {
 	return domain.NewTrip{UserID: user, DriverID: driver, StartPoint: start, EndPoint: end, Price: req.GetPrice()}, nil
 }
 
+func PositionFilter(req *tripv1.ListPositionsRequest) (domain.PositionFilter, error) {
+	var filter domain.PositionFilter
+	if from := req.GetFrom(); from != nil {
+		value, err := Timestamp("from", from)
+		if err != nil {
+			return filter, err
+		}
+		filter.From = &value
+	}
+	if to := req.GetTo(); to != nil {
+		value, err := Timestamp("to", to)
+		if err != nil {
+			return filter, err
+		}
+		filter.To = &value
+	}
+	limit := req.GetLimit()
+	if limit < 0 {
+		return filter, &domain.ValidationError{Field: "limit", Reason: "must be non-negative"}
+	}
+	filter.Limit = uint64(limit)
+	return filter, nil
+}
+
 func Trip(value domain.Trip) *tripv1.Trip {
 	s := value.State()
 	code := tripv1.TripStatus_TRIP_STATUS_UNSPECIFIED

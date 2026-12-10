@@ -55,12 +55,25 @@ func (r *Repository) UpdateLastPositionAt(ctx context.Context, tripID uuid.UUID,
 	return value, nil
 }
 
-func (r *Repository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]domaintrip.Position, error) {
-	query, args, err := sqlBuilder.Select("id", "trip_id", "latitude", "longitude", "recorded_at").
+func (r *Repository) ListPositions(ctx context.Context, tripID uuid.UUID, filter domaintrip.PositionFilter) ([]domaintrip.Position, error) {
+	builder := sqlBuilder.Select("id", "trip_id", "latitude", "longitude", "recorded_at").
 		From("trip_positions").
 		Where(squirrel.Eq{"trip_id": tripID}).
-		OrderBy("recorded_at", "id").
-		ToSql()
+		OrderBy("recorded_at", "id")
+	if filter.From != nil {
+		from := filter.From.Truncate(time.Microsecond)
+		if from.Before(*filter.From) {
+			from = from.Add(time.Microsecond)
+		}
+		builder = builder.Where(squirrel.GtOrEq{"recorded_at": from})
+	}
+	if filter.To != nil {
+		builder = builder.Where(squirrel.LtOrEq{"recorded_at": filter.To.Truncate(time.Microsecond)})
+	}
+	if filter.Limit > 0 {
+		builder = builder.Limit(filter.Limit)
+	}
+	query, args, err := builder.ToSql()
 	if err != nil {
 		return nil, fmt.Errorf("build list trip positions: %w", err)
 	}

@@ -63,7 +63,8 @@ func TestTripRPCs(t *testing.T) {
 	getter.EXPECT().Execute(gomock.Any(), id).Return(active, nil)
 	finisher.EXPECT().Execute(gomock.Any(), id).Return(completed, nil)
 	adder.EXPECT().Execute(gomock.Any(), id, input.StartPoint, now).Return(point, nil)
-	lister.EXPECT().Execute(gomock.Any(), id).Return([]domain.Position{point}, nil)
+	from := now.Add(-time.Minute)
+	lister.EXPECT().Execute(gomock.Any(), id, domain.PositionFilter{From: &from, To: &now, Limit: 10}).Return([]domain.Position{point}, nil)
 
 	created, err := client.CreateTrip(ctx, &tripv1.CreateTripRequest{
 		UserId: input.UserID.String(), DriverId: input.DriverID.String(), Price: input.Price,
@@ -84,7 +85,9 @@ func TestTripRPCs(t *testing.T) {
 	if err != nil || added.GetId() != point.ID || added.GetTripId() != id.String() || !added.GetRecordedAt().AsTime().Equal(now) {
 		t.Fatalf("add position: %v, %v", added, err)
 	}
-	points, err := client.ListPositions(ctx, &tripv1.ListPositionsRequest{TripId: id.String()})
+	points, err := client.ListPositions(ctx, &tripv1.ListPositionsRequest{
+		TripId: id.String(), From: timestamppb.New(from), To: timestamppb.New(now), Limit: 10,
+	})
 	if err != nil || len(points.GetPositions()) != 1 || points.GetPositions()[0].GetId() != point.ID {
 		t.Fatalf("list positions: %v, %v", points, err)
 	}
@@ -96,33 +99,116 @@ func TestTripErrors(t *testing.T) {
 	client, creator, getter, finisher, adder, lister := newTripServer(t, ctrl)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+
 	id := uuid.New()
-	createReq := &tripv1.CreateTripRequest{UserId: uuid.NewString(), DriverId: uuid.NewString(), StartPoint: &tripv1.Coordinates{}, EndPoint: &tripv1.Coordinates{}}
-	creator.EXPECT().Execute(gomock.Any(), gomock.Any(), nil).Return(domain.Trip{}, false, domain.ErrDriverBusy)
-	getter.EXPECT().Execute(gomock.Any(), id).Return(domain.Trip{}, fmt.Errorf("read: %w", domain.ErrTripNotFound))
-	finisher.EXPECT().Execute(gomock.Any(), id).Return(domain.Trip{}, domain.ErrTripCompleted)
-	adder.EXPECT().Execute(gomock.Any(), id, gomock.Any(), gomock.Any()).Return(domain.Position{}, domain.ErrTripCompleted)
-	lister.EXPECT().Execute(gomock.Any(), id).Return(nil, errors.New("private database detail"))
-	expectCode := func(err error, code codes.Code) {
-		t.Helper()
-		if status.Code(err) != code {
-			t.Fatalf("expected %s, got %v", code, err)
-		}
+	createReq := &tripv1.CreateTripRequest{
+		UserId: uuid.NewString(), DriverId: uuid.NewString(),
+		StartPoint: &tripv1.Coordinates{}, EndPoint: &tripv1.Coordinates{},
 	}
-	_, err := client.CreateTrip(ctx, createReq)
-	expectCode(err, codes.AlreadyExists)
-	_, err = client.GetTrip(ctx, &tripv1.GetTripRequest{TripId: id.String()})
-	expectCode(err, codes.NotFound)
-	_, err = client.FinishTrip(ctx, &tripv1.FinishTripRequest{TripId: id.String()})
-	expectCode(err, codes.FailedPrecondition)
-	_, err = client.AddPosition(ctx, &tripv1.AddPositionRequest{TripId: id.String(), Coordinates: &tripv1.Coordinates{}, RecordedAt: timestamppb.Now()})
-	expectCode(err, codes.FailedPrecondition)
-	_, err = client.AddPosition(ctx, &tripv1.AddPositionRequest{TripId: id.String(), Coordinates: &tripv1.Coordinates{}})
-	expectCode(err, codes.InvalidArgument)
-	_, err = client.ListPositions(ctx, &tripv1.ListPositionsRequest{TripId: id.String()})
-	expectCode(err, codes.Internal)
-	if status.Convert(err).Message() != "internal error" {
-		t.Fatalf("unsafe internal error: %v", err)
+	getReq := &tripv1.GetTripRequest{TripId: id.String()}
+	finishReq := &tripv1.FinishTripRequest{TripId: id.String()}
+	addReq := &tripv1.AddPositionRequest{TripId: id.String(), Coordinates: &tripv1.Coordinates{}, RecordedAt: timestamppb.Now()}
+	listReq := &tripv1.ListPositionsRequest{TripId: id.String()}
+	notFound := fmt.Errorf("read: %w", domain.ErrTripNotFound)
+	cases := []struct {
+		name      string
+		invalid   func() error
+		call      func(error) error
+		notFound  bool
+		completed bool
+		busy      bool
+	}{
+		{
+			name: "CreateTrip",
+			invalid: func() error {
+				_, err := client.CreateTrip(ctx, &tripv1.CreateTripRequest{})
+				return err
+			},
+			call: func(cause error) error {
+				creator.EXPECT().Execute(gomock.Any(), gomock.Any(), nil).Return(domain.Trip{}, false, cause)
+				_, err := client.CreateTrip(ctx, createReq)
+				return err
+			},
+			busy: true,
+		},
+		{
+			name: "GetTrip",
+			invalid: func() error {
+				_, err := client.GetTrip(ctx, &tripv1.GetTripRequest{})
+				return err
+			},
+			call: func(cause error) error {
+				getter.EXPECT().Execute(gomock.Any(), id).Return(domain.Trip{}, cause)
+				_, err := client.GetTrip(ctx, getReq)
+				return err
+			},
+			notFound: true,
+		},
+		{
+			name: "FinishTrip",
+			invalid: func() error {
+				_, err := client.FinishTrip(ctx, &tripv1.FinishTripRequest{})
+				return err
+			},
+			call: func(cause error) error {
+				finisher.EXPECT().Execute(gomock.Any(), id).Return(domain.Trip{}, cause)
+				_, err := client.FinishTrip(ctx, finishReq)
+				return err
+			},
+			notFound: true, completed: true,
+		},
+		{
+			name: "AddPosition",
+			invalid: func() error {
+				_, err := client.AddPosition(ctx, &tripv1.AddPositionRequest{TripId: id.String(), Coordinates: &tripv1.Coordinates{}})
+				return err
+			},
+			call: func(cause error) error {
+				adder.EXPECT().Execute(gomock.Any(), id, gomock.Any(), gomock.Any()).Return(domain.Position{}, cause)
+				_, err := client.AddPosition(ctx, addReq)
+				return err
+			},
+			notFound: true, completed: true,
+		},
+		{
+			name: "ListPositions",
+			invalid: func() error {
+				_, err := client.ListPositions(ctx, &tripv1.ListPositionsRequest{TripId: id.String(), Limit: -1})
+				return err
+			},
+			call: func(cause error) error {
+				lister.EXPECT().Execute(gomock.Any(), id, domain.PositionFilter{}).Return(nil, cause)
+				_, err := client.ListPositions(ctx, listReq)
+				return err
+			},
+			notFound: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			expectCode(t, tc.invalid(), codes.InvalidArgument)
+			if tc.notFound {
+				expectCode(t, tc.call(notFound), codes.NotFound)
+			}
+			if tc.completed {
+				expectCode(t, tc.call(domain.ErrTripCompleted), codes.FailedPrecondition)
+			}
+			if tc.busy {
+				expectCode(t, tc.call(domain.ErrDriverBusy), codes.AlreadyExists)
+			}
+			err := tc.call(errors.New("private database detail"))
+			expectCode(t, err, codes.Internal)
+			if status.Convert(err).Message() != "internal error" {
+				t.Fatalf("unsafe internal error: %v", err)
+			}
+		})
+	}
+}
+
+func expectCode(t *testing.T, err error, code codes.Code) {
+	t.Helper()
+	if status.Code(err) != code {
+		t.Fatalf("expected %s, got %v", code, err)
 	}
 }
 
