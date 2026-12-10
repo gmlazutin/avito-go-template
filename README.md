@@ -178,6 +178,40 @@ ticker → сканер → приоритетная очередь → фикс
 исходящих вызовов отменяются, горутины завершаются; событие записывается в лог.
 После рестарта сканер снова читает БД, отдельное восстановление очереди не требуется.
 
+## Kafka и Redpanda
+
+| Топик | Сообщение | Ключ | Заголовки |
+|---|---|---|---|
+| `trip.events.v1` | `TripCompletedEvent` | `trip_id` | `event_type=trip.completed`, `event_id`, `content-type=application/json` |
+| `trip.commands.v1` | `CreateTripCommand` | `driver_id` | `content-type=application/json` |
+| `trip.commands.v1.dlq` | Исходная команда | Исходный ключ | Исходные заголовки и `dlq.reason`, `dlq.error`, `dlq.original_topic`, `dlq.original_partition`, `dlq.original_offset`, `dlq.occurred_at` |
+
+Оба формата используют JSON, время передаётся по RFC 3339 в UTC. Событие
+`trip.completed` публикуется для HTTP и gRPC после commit транзакции завершения.
+При сбое публикации поездка остаётся завершённой, клиент получает успешный ответ,
+а ошибка попадает в лог и счётчик. Событие может потеряться при падении между
+commit и публикацией или если брокер не подтвердил публикацию. Outbox относится к лабе 5.
+
+Консьюмер группы `trip-service` обрабатывает сообщения по порядку внутри
+партиции и параллельно между партициями. Пакет чтения ограничен восемью
+записями. Ключ `driver_id` направляет команды одного водителя в одну партицию.
+
+1. Проверяем JSON и обязательные поля, затем вызываем общую логику создания.
+2. Резервируем `command_id` вставкой в `processed_commands` и создаём поездку
+   в одной транзакции. Внешний ключ на поездку проверяется при commit.
+   Повтор `command_id` считается успешной обработкой без создания поездки.
+3. Ошибку команды сразу отправляем в DLQ. Оффсет коммитим после успеха, дубля
+   или подтверждения отправки в DLQ. При сбое DLQ оставляем проблемный оффсет
+   незакоммиченным, чтобы брокер мог доставить его повторно. Падение после
+   commit PostgreSQL и до commit оффсета также даёт повторную доставку.
+4. На shutdown прекращаем чтение новых сообщений, даём текущим завершиться
+   и коммитим обработанные оффсеты в пределах общего бюджета.
+
+В Redpanda Console (адрес из `tripgoctl connect`) отправьте валидную команду,
+затем повтор с тем же `command_id` и битый JSON. Проверьте одну поездку в БД,
+исходное сообщение с диагностикой в DLQ и лаг группы. После завершения поездки
+по HTTP или gRPC проверьте `trip.events.v1`.
+
 ## Observability
 
 Сервис отправляет сигналы по OTLP в OpenTelemetry Collector и не зависит от Jaeger,
@@ -194,6 +228,9 @@ Prometheus или Grafana напрямую.
 ### Трейсы и метрики
 
 - HTTP span `{method} {http.route}` и PostgreSQL spans через `otelpgx`;
+- Kafka spans `publish` и `consume`, длительность `messaging.publish.duration`;
+- `tripgo.events.published` (тип события, `ok/error`), `tripgo.commands.consumed`
+  (`ok/duplicate/dlq`) и `tripgo.consumer.lag` (лаг группы по входящему топику);
 - gRPC spans через `otelgrpc` и гистограммы `rpc.server.duration`, `rpc.client.duration`;
 - `db.operation.name`, `db.collection.name`, `error.type`;
 - `http.server.request.duration`, `http.server.active_requests`;
@@ -225,6 +262,12 @@ Recover -> Tracing -> Logging -> Metrics -> Router
 
 | Переменная | Default | Назначение |
 |---|---|---|
+| `BROKER_BROKERS` | обязателен | адреса брокеров через запятую, из `.env` |
+| `BROKER_REQUEST_TIMEOUT` | `3s` | бюджет публикации, коммита оффсетов и запроса лага |
+| `TRIP_EVENTS_TOPIC` | `trip.events.v1` | исходящие события |
+| `TRIP_COMMANDS_TOPIC` | `trip.commands.v1` | входящие команды |
+| `TRIP_COMMANDS_DLQ_TOPIC` | `trip.commands.v1.dlq` | необработанные команды |
+| `CONSUMER_GROUP` | `trip-service` | группа консьюмера |
 | `HTTP_ADDR` | `:8080` | адрес HTTP-сервера |
 | `GRPC_ADDR` | `:9091` | адрес gRPC-сервера |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
@@ -246,7 +289,7 @@ Recover -> Tracing -> Logging -> Metrics -> Router
 | `make migrate-down` | откатить до `0` |
 | `make run` | запустить сервис |
 | `make test` | `-race -count=2`, coverage |
-| `make test-integration` | repository-тесты с PostgreSQL |
+| `make test-integration` | тесты с PostgreSQL и Redpanda |
 | `make lint` | линтеры и форматтеры |
 | `make build` | собрать `dist/trip-service` |
 
@@ -257,7 +300,8 @@ make test-integration
 ```
 
 Integration-тесты имеют build tag `integration`, используют уникальные UUID и удаляют свои
-данные. Отдельный сценарий нарушает constraint второй таблицы и проверяет полный
+данные. Kafka-тесты используют отдельные временные топики и группу консьюмера.
+Отдельный сценарий нарушает constraint второй таблицы и проверяет полный
 rollback.
 
 Unit-тесты фонового компонента используют управляемый тикер и gomock, без

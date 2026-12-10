@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/gmlazutin/avito-go-template/internal/gateway/push"
+	"github.com/gmlazutin/avito-go-template/internal/infra/kafka"
 	"github.com/gmlazutin/avito-go-template/internal/infra/telemetry"
 	"github.com/gmlazutin/avito-go-template/internal/worker/positions"
 )
@@ -27,6 +28,8 @@ type App struct {
 	grpcAddr        string
 	positions       *positions.Worker
 	push            *push.Client
+	publisher       *kafka.Publisher
+	consumer        *kafka.Consumer
 	shutdownTimeout time.Duration
 }
 
@@ -40,7 +43,17 @@ func (a *App) Run(ctx context.Context) error {
 		return fmt.Errorf("listen gRPC: %w", err)
 	}
 
-	a.positions.Start(context.WithoutCancel(ctx))
+	background := context.WithoutCancel(ctx)
+	a.positions.Start(background)
+	pollCtx, stopPoll := context.WithCancel(background)
+	defer stopPoll()
+	workCtx, stopWork := context.WithCancel(background)
+	defer stopWork()
+	consumerDone := make(chan struct{})
+	go func() {
+		defer close(consumerDone)
+		a.consumer.Run(pollCtx, workCtx)
+	}()
 	serverErrors := make(chan error, 2)
 	var servers sync.WaitGroup
 	servers.Go(func() {
@@ -63,9 +76,12 @@ func (a *App) Run(ctx context.Context) error {
 	case resultErr = <-serverErrors:
 	case <-ctx.Done():
 	}
-	a.logger.InfoContext(context.WithoutCancel(ctx), "shutdown started")
+	stopPoll()
+	a.logger.InfoContext(background, "shutdown started")
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.shutdownTimeout)
 	defer cancel()
+	stopOnDeadline := context.AfterFunc(shutdownCtx, stopWork)
+	defer stopOnDeadline()
 
 	if err := a.shutdownServers(shutdownCtx); err != nil {
 		resultErr = errors.Join(resultErr, err)
@@ -78,6 +94,7 @@ func (a *App) Run(ctx context.Context) error {
 	if err := a.positions.Shutdown(shutdownCtx); err != nil {
 		resultErr = errors.Join(resultErr, fmt.Errorf("position worker shutdown: %w", err))
 	}
+	<-consumerDone
 	a.closeResources(shutdownCtx)
 	if resultErr != nil {
 		return resultErr
@@ -108,6 +125,10 @@ func (a *App) shutdownServers(ctx context.Context) error {
 }
 
 func (a *App) closeResources(ctx context.Context) {
+	if err := a.consumer.Close(ctx); err != nil {
+		a.logger.WarnContext(ctx, "Kafka consumer shutdown failed", "error", err)
+	}
+	defer a.publisher.Close()
 	if err := a.push.Close(); err != nil {
 		a.logger.WarnContext(ctx, "push client shutdown failed", "error", err)
 	}

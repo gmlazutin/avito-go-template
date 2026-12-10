@@ -13,6 +13,7 @@ import (
 
 	"github.com/gmlazutin/avito-go-template/internal/config"
 	"github.com/gmlazutin/avito-go-template/internal/gateway/push"
+	"github.com/gmlazutin/avito-go-template/internal/gateway/tripevents"
 	grpcserver "github.com/gmlazutin/avito-go-template/internal/grpc"
 	grpctrip "github.com/gmlazutin/avito-go-template/internal/grpc/trip"
 	grpcaddposition "github.com/gmlazutin/avito-go-template/internal/grpc/trip/addposition"
@@ -113,7 +114,24 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	clock := systemClock{}
 	createUseCase := tripcreate.New(repository, txManager, clock, uuidGenerator{}, logger, tripMetrics)
 	getUseCase := tripget.New(repository)
-	finishUseCase := tripfinish.New(repository, txManager, clock, logger, tripMetrics)
+	publisher, consumer, kafkaMetrics, err := newKafka(cfg, providers, logger, repository, createUseCase)
+	if err != nil {
+		_ = pushClient.Close()
+		pool.Close()
+		shutdownProviders(ctx, providers, cfg.ShutdownTimeout)
+		return nil, err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+			defer cancel()
+			_ = consumer.Close(closeCtx)
+			publisher.Close()
+		}
+	}()
+	events := tripevents.New(cfg.TripEventsTopic, publisher, kafkaMetrics)
+	finishUseCase := tripfinish.NewPublishing(tripfinish.New(repository, txManager, clock, logger, tripMetrics), events)
 	addPositionUseCase := positioncreate.New(repository, txManager, clock, positionWorker, positionMetrics)
 	listPositionsUseCase := positionlist.New(repository)
 	grpcService := &grpctrip.Server{
@@ -148,12 +166,15 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("create HTTP router: %w", err)
 	}
 
+	ready = true
 	return &App{
 		logger:     logger,
 		pool:       pool,
 		telemetry:  providers,
 		positions:  positionWorker,
 		push:       pushClient,
+		publisher:  publisher,
+		consumer:   consumer,
 		grpcServer: grpcServer,
 		grpcAddr:   cfg.GRPCAddr,
 		server: &http.Server{

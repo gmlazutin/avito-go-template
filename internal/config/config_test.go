@@ -11,6 +11,7 @@ import (
 func TestPositionConfiguration(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/test")
 	t.Setenv("PUSH_GRPC_ADDR", "localhost:9095")
+	t.Setenv("BROKER_BROKERS", "localhost:19092")
 	keys := []string{"POSITION_CHECK_INTERVAL", "POSITION_STALE_AFTER", "POSITION_WORKERS", "POSITION_QUEUE_SIZE", "POSITION_SCAN_BATCH_SIZE", "PUSH_REQUEST_TIMEOUT"}
 	for _, key := range keys {
 		t.Setenv(key, "")

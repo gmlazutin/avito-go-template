@@ -10,11 +10,12 @@ import (
 )
 
 type Config struct {
-	BrokerBrokers        []string `env:"BROKER_BROKERS" validate:"omitempty,dive,hostname_port"`
-	TripEventsTopic      string   `env:"TRIP_EVENTS_TOPIC" envDefault:"trip.events.v1" validate:"required"`
-	TripCommandsTopic    string   `env:"TRIP_COMMANDS_TOPIC" envDefault:"trip.commands.v1" validate:"required"`
-	TripCommandsDLQTopic string   `env:"TRIP_COMMANDS_DLQ_TOPIC" envDefault:"trip.commands.v1.dlq" validate:"required"`
-	ConsumerGroup        string   `env:"CONSUMER_GROUP" envDefault:"trip-service" validate:"required"`
+	BrokerRequestTimeout time.Duration `env:"BROKER_REQUEST_TIMEOUT" envDefault:"3s" validate:"gt=0"`
+	BrokerBrokers        []string      `env:"BROKER_BROKERS" validate:"min=1,dive,hostname_port"`
+	TripEventsTopic      string        `env:"TRIP_EVENTS_TOPIC" envDefault:"trip.events.v1" validate:"required"`
+	TripCommandsTopic    string        `env:"TRIP_COMMANDS_TOPIC" envDefault:"trip.commands.v1" validate:"required"`
+	TripCommandsDLQTopic string        `env:"TRIP_COMMANDS_DLQ_TOPIC" envDefault:"trip.commands.v1.dlq" validate:"required"`
+	ConsumerGroup        string        `env:"CONSUMER_GROUP" envDefault:"trip-service" validate:"required"`
 
 	PositionCheckInterval  time.Duration `env:"POSITION_CHECK_INTERVAL" envDefault:"30s" validate:"gt=0"`
 	PositionStaleAfter     time.Duration `env:"POSITION_STALE_AFTER" envDefault:"60s" validate:"gt=0"`
@@ -59,6 +60,9 @@ func Load() (*Config, error) {
 func (cfg Config) validate() error {
 	if err := validator.New().Struct(cfg); err != nil {
 		return fmt.Errorf("validate config fields: %w", err)
+	}
+	if cfg.TripCommandsTopic == cfg.TripCommandsDLQTopic || cfg.TripCommandsTopic == cfg.TripEventsTopic || cfg.TripCommandsDLQTopic == cfg.TripEventsTopic {
+		return fmt.Errorf("broker topics must be distinct")
 	}
 	if cfg.DatabaseMinConns > cfg.DatabaseMaxConns {
 		return fmt.Errorf("DATABASE_MIN_CONNS must not exceed DATABASE_MAX_CONNS")
