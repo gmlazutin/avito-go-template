@@ -24,10 +24,13 @@ import (
 	tripcreatehandler "github.com/gmlazutin/avito-go-template/internal/http/trip/create"
 	tripfinishhandler "github.com/gmlazutin/avito-go-template/internal/http/trip/finish"
 	tripgethandler "github.com/gmlazutin/avito-go-template/internal/http/trip/get"
+	positioncreatehandler "github.com/gmlazutin/avito-go-template/internal/http/trip/position/create"
+	positionlisthandler "github.com/gmlazutin/avito-go-template/internal/http/trip/position/list"
 	"github.com/gmlazutin/avito-go-template/internal/infra/telemetry"
 	tripcreate "github.com/gmlazutin/avito-go-template/internal/usecase/trip/create"
 	tripfinish "github.com/gmlazutin/avito-go-template/internal/usecase/trip/finish"
 	tripget "github.com/gmlazutin/avito-go-template/internal/usecase/trip/get"
+	positionlist "github.com/gmlazutin/avito-go-template/internal/usecase/trip/position/list"
 )
 
 func TestHTTPDriverBusyAndReuseAfterFinish(t *testing.T) {
@@ -104,6 +107,8 @@ func newTripHTTPFixture(t *testing.T) (*pgxpool.Pool, http.Handler, uuid.UUID) {
 		tripcreatehandler.NewHandler(tripcreate.New(repository, txManager, clock, httpTestIDs{}, logger, metrics)),
 		tripgethandler.NewHandler(tripget.New(repository)),
 		tripfinishhandler.NewHandler(tripfinish.New(repository, txManager, clock, logger, metrics)),
+		positioncreatehandler.NewHandler(newPositionUseCase(t, repository, txManager)),
+		positionlisthandler.NewHandler(positionlist.New(repository)),
 		pool,
 		integrationTimeout,
 	)

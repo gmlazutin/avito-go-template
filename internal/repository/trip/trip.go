@@ -17,7 +17,7 @@ import (
 )
 
 const tripColumns = "id, user_id, driver_id, start_latitude, start_longitude, " +
-	"end_latitude, end_longitude, price, status, started_at, finished_at"
+	"end_latitude, end_longitude, price, status, started_at, finished_at, last_position_at"
 
 func (r *Repository) Create(ctx context.Context, value domaintrip.Trip) (domaintrip.Trip, error) {
 	state := value.State()
@@ -158,6 +158,7 @@ func scanTrip(row pgx.Row) (domaintrip.Trip, error) {
 		&state.Status,
 		&state.StartedAt,
 		&state.FinishedAt,
+		&state.LastPositionAt,
 	); err != nil {
 		return domaintrip.Trip{}, err
 	}
