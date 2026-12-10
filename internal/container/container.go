@@ -13,6 +13,13 @@ import (
 
 	"github.com/gmlazutin/avito-go-template/internal/config"
 	"github.com/gmlazutin/avito-go-template/internal/gateway/push"
+	grpcserver "github.com/gmlazutin/avito-go-template/internal/grpc"
+	grpctrip "github.com/gmlazutin/avito-go-template/internal/grpc/trip"
+	grpcaddposition "github.com/gmlazutin/avito-go-template/internal/grpc/trip/addposition"
+	grpccreate "github.com/gmlazutin/avito-go-template/internal/grpc/trip/create"
+	grpcfinish "github.com/gmlazutin/avito-go-template/internal/grpc/trip/finish"
+	grpcget "github.com/gmlazutin/avito-go-template/internal/grpc/trip/get"
+	grpclistpositions "github.com/gmlazutin/avito-go-template/internal/grpc/trip/listpositions"
 	"github.com/gmlazutin/avito-go-template/internal/http/router"
 	tripcreatehandler "github.com/gmlazutin/avito-go-template/internal/http/trip/create"
 	tripfinishhandler "github.com/gmlazutin/avito-go-template/internal/http/trip/finish"
@@ -107,29 +114,48 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	createUseCase := tripcreate.New(repository, txManager, clock, uuidGenerator{}, logger, tripMetrics)
 	getUseCase := tripget.New(repository)
 	finishUseCase := tripfinish.New(repository, txManager, clock, logger, tripMetrics)
+	addPositionUseCase := positioncreate.New(repository, txManager, clock, positionWorker, positionMetrics)
+	listPositionsUseCase := positionlist.New(repository)
+	grpcService := &grpctrip.Server{
+		Creator:        grpccreate.New(createUseCase),
+		Getter:         grpcget.New(getUseCase),
+		Finisher:       grpcfinish.New(finishUseCase),
+		PositionAdder:  grpcaddposition.New(addPositionUseCase),
+		PositionLister: grpclistpositions.New(listPositionsUseCase),
+	}
+	grpcServer, err := grpcserver.New(grpcService, logger, providers.TracerProvider(), providers.MeterProvider())
+	if err != nil {
+		_ = pushClient.Close()
+		pool.Close()
+		shutdownProviders(ctx, providers, cfg.ShutdownTimeout)
+		return nil, err
+	}
+
 	server := router.NewServer(
 		tripcreatehandler.NewHandler(createUseCase),
 		tripgethandler.NewHandler(getUseCase),
 		tripfinishhandler.NewHandler(finishUseCase),
-		positioncreatehandler.NewHandler(positioncreate.New(repository, txManager, clock, positionWorker, positionMetrics)),
-		positionlisthandler.NewHandler(positionlist.New(repository)),
+		positioncreatehandler.NewHandler(addPositionUseCase),
+		positionlisthandler.NewHandler(listPositionsUseCase),
 		pool,
 		cfg.DatabaseQueryTimeout,
 	)
 	httpHandler, err := router.New(server, logger, providers.TracerProvider(), providers.MeterProvider())
 	if err != nil {
-		pushClient.Close()
+		_ = pushClient.Close()
 		pool.Close()
 		shutdownProviders(ctx, providers, cfg.ShutdownTimeout)
 		return nil, fmt.Errorf("create HTTP router: %w", err)
 	}
 
 	return &App{
-		logger:    logger,
-		pool:      pool,
-		telemetry: providers,
-		positions: positionWorker,
-		push:      pushClient,
+		logger:     logger,
+		pool:       pool,
+		telemetry:  providers,
+		positions:  positionWorker,
+		push:       pushClient,
+		grpcServer: grpcServer,
+		grpcAddr:   cfg.GRPCAddr,
 		server: &http.Server{
 			Addr:              cfg.HTTPAddr,
 			Handler:           httpHandler,
@@ -151,7 +177,7 @@ func newPositionWorker(cfg *config.Config, repository *triprepository.Repository
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	client, err := push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	client, err := push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, logger, providers.TracerProvider(), providers.MeterProvider())
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -164,11 +190,11 @@ func newPositionWorker(cfg *config.Config, repository *triprepository.Repository
 		ScanBatchSize:  cfg.PositionScanBatchSize,
 	}, repository, client, positions.RealClock{}, logger, metrics, providers.TracerProvider().Tracer("trip-service/positions"))
 	if err != nil {
-		client.Close()
+		_ = client.Close()
 		return nil, nil, nil, err
 	}
 	if err := metrics.ObserveState(worker.QueueSize, worker.ActiveWorkers); err != nil {
-		client.Close()
+		_ = client.Close()
 		return nil, nil, nil, err
 	}
 	return worker, client, metrics, nil

@@ -10,12 +10,19 @@ import (
 )
 
 type Config struct {
+	BrokerBrokers        []string `env:"BROKER_BROKERS" validate:"omitempty,dive,hostname_port"`
+	TripEventsTopic      string   `env:"TRIP_EVENTS_TOPIC" envDefault:"trip.events.v1" validate:"required"`
+	TripCommandsTopic    string   `env:"TRIP_COMMANDS_TOPIC" envDefault:"trip.commands.v1" validate:"required"`
+	TripCommandsDLQTopic string   `env:"TRIP_COMMANDS_DLQ_TOPIC" envDefault:"trip.commands.v1.dlq" validate:"required"`
+	ConsumerGroup        string   `env:"CONSUMER_GROUP" envDefault:"trip-service" validate:"required"`
+
 	PositionCheckInterval  time.Duration `env:"POSITION_CHECK_INTERVAL" envDefault:"30s" validate:"gt=0"`
 	PositionStaleAfter     time.Duration `env:"POSITION_STALE_AFTER" envDefault:"60s" validate:"gt=0"`
 	PositionWorkers        int           `env:"POSITION_WORKERS" envDefault:"4" validate:"gt=0"`
 	PositionQueueSize      int           `env:"POSITION_QUEUE_SIZE" envDefault:"100" validate:"gt=0"`
 	PositionScanBatchSize  int           `env:"POSITION_SCAN_BATCH_SIZE" envDefault:"100" validate:"gt=0"`
-	PushHTTPURL            string        `env:"PUSH_HTTP_URL" validate:"required,http_url"`
+	PushGRPCAddr           string        `env:"PUSH_GRPC_ADDR" validate:"required,hostname_port"`
+	GRPCAddr               string        `env:"GRPC_ADDR" envDefault:":9091" validate:"hostname_port"`
 	PushRequestTimeout     time.Duration `env:"PUSH_REQUEST_TIMEOUT" envDefault:"1s" validate:"gt=0"`
 	HTTPAddr               string        `env:"HTTP_ADDR" envDefault:":8080" validate:"hostname_port"`
 	HTTPReadTimeout        time.Duration `env:"HTTP_READ_TIMEOUT" envDefault:"10s" validate:"gt=0"`
