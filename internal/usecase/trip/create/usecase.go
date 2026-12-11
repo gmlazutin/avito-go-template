@@ -72,24 +72,33 @@ func (uc *UseCase) Execute(
 			}
 		}
 
-		value, err = uc.repository.Create(txCtx, value)
-		if err != nil {
-			return fmt.Errorf("save trip: %w", err)
-		}
-		if err := uc.repository.AddStatusHistory(txCtx, value.State().ID, nil, string(domaintrip.StatusActive), "trip created"); err != nil {
-			return fmt.Errorf("save initial trip status: %w", err)
-		}
-		created = true
-		return nil
+		value, err = uc.saveTrip(txCtx, value)
+		created = err == nil
+		return err
 	})
 	if err != nil {
 		return domaintrip.Trip{}, false, fmt.Errorf("create trip: %w", err)
 	}
 	if created {
-		uc.metrics.TripCreated(ctx)
-		uc.logger.LogAttrs(ctx, slog.LevelInfo, "trip created", slog.String("trip_id", value.State().ID.String()))
+		uc.recordCreated(ctx, value)
 	}
 	return value, created, nil
+}
+
+func (uc *UseCase) saveTrip(ctx context.Context, value domaintrip.Trip) (domaintrip.Trip, error) {
+	created, err := uc.repository.Create(ctx, value)
+	if err != nil {
+		return domaintrip.Trip{}, fmt.Errorf("save trip: %w", err)
+	}
+	if err := uc.repository.AddStatusHistory(ctx, created.State().ID, nil, string(domaintrip.StatusActive), "trip created"); err != nil {
+		return domaintrip.Trip{}, fmt.Errorf("save initial trip status: %w", err)
+	}
+	return created, nil
+}
+
+func (uc *UseCase) recordCreated(ctx context.Context, value domaintrip.Trip) {
+	uc.metrics.TripCreated(ctx)
+	uc.logger.LogAttrs(ctx, slog.LevelInfo, "trip created", slog.String("trip_id", value.State().ID.String()))
 }
 
 func (uc *UseCase) resolveIdempotency(

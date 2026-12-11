@@ -10,7 +10,8 @@ import (
 
 func TestPositionConfiguration(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://test:test@localhost:5432/test")
-	t.Setenv("PUSH_HTTP_URL", "http://localhost:8090")
+	t.Setenv("PUSH_GRPC_ADDR", "localhost:9095")
+	t.Setenv("BROKER_BROKERS", "localhost:19092")
 	keys := []string{"POSITION_CHECK_INTERVAL", "POSITION_STALE_AFTER", "POSITION_WORKERS", "POSITION_QUEUE_SIZE", "POSITION_SCAN_BATCH_SIZE", "PUSH_REQUEST_TIMEOUT"}
 	for _, key := range keys {
 		t.Setenv(key, "")
@@ -26,7 +27,7 @@ func TestPositionConfiguration(t *testing.T) {
 		t.Fatalf("unexpected position defaults: %+v", cfg)
 	}
 	for _, tc := range []struct{ key, value string }{
-		{"POSITION_CHECK_INTERVAL", "0s"}, {"POSITION_STALE_AFTER", "-1s"}, {"POSITION_WORKERS", "0"}, {"POSITION_QUEUE_SIZE", "-1"}, {"POSITION_SCAN_BATCH_SIZE", "0"}, {"PUSH_REQUEST_TIMEOUT", "0s"}, {"PUSH_HTTP_URL", ""}, {"PUSH_HTTP_URL", "ftp://localhost"},
+		{"POSITION_CHECK_INTERVAL", "0s"}, {"POSITION_STALE_AFTER", "-1s"}, {"POSITION_WORKERS", "0"}, {"POSITION_QUEUE_SIZE", "-1"}, {"POSITION_SCAN_BATCH_SIZE", "0"}, {"PUSH_REQUEST_TIMEOUT", "0s"}, {"PUSH_GRPC_ADDR", ""}, {"PUSH_GRPC_ADDR", "http://localhost"}, {"GRPC_ADDR", ":invalid"},
 	} {
 		t.Run(tc.key+"/"+tc.value, func(t *testing.T) {
 			t.Setenv(tc.key, tc.value)

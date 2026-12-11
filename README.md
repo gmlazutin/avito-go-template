@@ -1,6 +1,6 @@
 # TripGo Trip Service
 
-HTTP-сервис ведёт поездки и их маршруты в PostgreSQL. Если активная поездка долго
+Сервис с HTTP и gRPC API ведёт поездки и их маршруты в PostgreSQL. Если активная поездка долго
 не присылает координаты, фоновый пул запрашивает их у устройства через Push Service.
 Код разделён на слои, покрыт тестами и инструментирован через OpenTelemetry.
 
@@ -19,11 +19,11 @@ HTTP-сервис ведёт поездки и их маршруты в PostgreS
 
 ## Быстрый запуск
 
-Требуются Go 1.27.1+, `tripgoctl`, Docker и `golangci-lint` v2.15.0.
+Требуются Go 1.27.1+, `protoc`, `tripgoctl`, Docker и `golangci-lint` v2.15.0.
 
 ```bash
 tripgoctl cluster start          # один раз на машине
-tripgoctl environment start      # PostgreSQL + observability + Push Service
+tripgoctl environment start      # PostgreSQL + observability + Push Service + Redpanda
 tripgoctl connect                # адреса и URL Jaeger/Grafana/Prometheus
 make migrate
 make run
@@ -31,7 +31,7 @@ make run
 
 `environment start` создаёт `.env`; Makefile подключает его и экспортирует переменные.
 Адреса PostgreSQL, OTLP и Push Service приходят из env. В `environment.toml` выбрана
-лабораторная 3; `PUSH_HTTP_URL` берётся из созданного `tripgoctl` файла `.env`.
+лабораторная 4; `PUSH_GRPC_ADDR` берётся из созданного `tripgoctl` файла `.env`.
 
 ```bash
 curl -fsS http://localhost:8080/health
@@ -53,6 +53,33 @@ curl -fsS http://localhost:8080/ready
 Источник истины — [`contracts/openapi/trip-service.openapi.yaml`](contracts/openapi/trip-service.openapi.yaml).
 Сгенерированный код вручную не редактируется.
 
+## gRPC API
+
+`tripgo.trip.v1.TripService` предоставляет `CreateTrip`, `GetTrip`, `FinishTrip`,
+`AddPosition` и `ListPositions`. gRPC и HTTP вызывают одни usecase.
+`ListPositions` возвращает маршрут по `trip_id` в порядке времени записи, при
+совпадении времени — по ID точки. Необязательные `from` и `to` включают границы
+интервала. Положительный `limit` ограничивает число первых точек после фильтрации,
+нулевой означает весь результат.
+
+| Ошибка | Код gRPC |
+|---|---|
+| Валидация | `INVALID_ARGUMENT` |
+| Поездка не найдена | `NOT_FOUND` |
+| Поездка уже завершена | `FAILED_PRECONDITION` |
+| Водитель занят | `ALREADY_EXISTS` |
+| Внутренняя ошибка | `INTERNAL` |
+
+Для локальной проверки включены health check и reflection.
+`grpcurl -plaintext localhost:9091 list` показывает доступные сервисы.
+
+`make generate` собирает версии Go-плагинов из `go.mod` и вызывает установленный
+`protoc` для контрактов в `contracts/proto`. Результат находится в `internal/generated`.
+
+Исходящий Push Service также использует gRPC. Соединение переиспользуется,
+а таймаут задаётся `PUSH_REQUEST_TIMEOUT`. В логах и метриках различаются коды
+`UNAVAILABLE`, `DEADLINE_EXCEEDED` и `RESOURCE_EXHAUSTED`.
+
 ## Архитектура
 
 ```text
@@ -66,7 +93,8 @@ internal/http/domainerror единый domain error -> status + Problem
 internal/http/middleware  Recover -> Tracing -> Logging -> Metrics
 internal/repository/trip  SQL-реализация repository
 internal/worker/positions сканер, приоритетная очередь, фиксированный пул
-internal/gateway/push     HTTP-клиент Push Service
+internal/gateway/push     gRPC-клиент Push Service
+internal/grpc/trip       gRPC-обработчики поездок и координат
 internal/infra/postgres   pool и transaction manager
 internal/infra/telemetry  slog, OTel providers и instruments
 internal/api/httpv1/gen   OpenAPI-код
@@ -126,13 +154,13 @@ ticker → сканер → приоритетная очередь → фикс
 и логе `Warn`; поездка остаётся в БД и снова участвует в следующей проверке.
 
 Дедупликация действует для ожидающих и уже обрабатываемых задач. Приход координаты
-удаляет ожидающую задачу; отправляемый HTTP-запрос продолжает выполняться. Перед push
+удаляет ожидающую задачу; уже отправленный gRPC-вызов продолжает выполняться. Перед push
 воркер перечитывает поездку и пропускает завершённую или уже свежую: это также
 закрывает случай, когда сканер прочитал старый snapshot до сохранения координаты.
 
 Для запроса используется `kind=REQUEST_POSITION`, получатель — водитель, в `data`
 передаётся `trip_id`. Каждая задача ограничена `PUSH_REQUEST_TIMEOUT`, клиент имеет
-собственные HTTP-таймауты. На задачу приходится одна попытка. Ошибка не останавливает
+таймаут на каждый gRPC-вызов. На задачу приходится одна попытка. Ошибка не останавливает
 воркер; повторная постановка возможна на следующем тике. Время отправки в БД и памяти
 не хранится, частоту проверок задаёт `POSITION_CHECK_INTERVAL`.
 
@@ -143,15 +171,49 @@ ticker → сканер → приоритетная очередь → фикс
 | `POSITION_WORKERS` | `4` | число воркеров |
 | `POSITION_QUEUE_SIZE` | `100` | максимальное число ожидающих задач |
 | `POSITION_SCAN_BATCH_SIZE` | `100` | размер порции SQL-выборки |
-| `PUSH_HTTP_URL` | обязателен | базовый URL из `.env`, созданного `tripgoctl` |
-| `PUSH_REQUEST_TIMEOUT` | `1s` | таймаут задачи и HTTP-вызова |
+| `PUSH_GRPC_ADDR` | обязателен | адрес из `.env`, созданного `tripgoctl` |
+| `PUSH_REQUEST_TIMEOUT` | `1s` | таймаут задачи и gRPC-вызова |
 
-При остановке сначала HTTP перестаёт принимать запросы и дожидается текущих, затем
+При остановке HTTP и gRPC перестают принимать запросы и дожидаются текущих, затем
 останавливается сканер, очередь закрывается для постановки и воркеры дорабатывают её.
 После этого закрываются push-клиент и пул БД. Все шаги используют общий бюджет
-`SHUTDOWN_TIMEOUT`. При исчерпании бюджета ожидающие задачи удаляются, контексты
-исходящих вызовов отменяются, горутины завершаются; событие записывается в лог.
+`SHUTDOWN_TIMEOUT`. При исчерпании бюджета отменяется фоновая обработка,
+сервис пишет ошибку остановки и выходит с ненулевым кодом.
 После рестарта сканер снова читает БД, отдельное восстановление очереди не требуется.
+
+## Kafka и Redpanda
+
+| Топик | Сообщение | Ключ | Заголовки |
+|---|---|---|---|
+| `trip.events.v1` | `TripCompletedEvent` | `trip_id` | `event_type=trip.completed`, `event_id`, `content-type=application/json` |
+| `trip.commands.v1` | `CreateTripCommand` | `driver_id` | `content-type=application/json` |
+| `trip.commands.v1.dlq` | Исходная команда | Исходный ключ | Исходные заголовки и `dlq.reason`, `dlq.error`, `dlq.original_topic`, `dlq.original_partition`, `dlq.original_offset`, `dlq.occurred_at` |
+
+Оба формата используют JSON, время передаётся по RFC 3339 в UTC. Событие
+`trip.completed` публикуется для HTTP и gRPC после commit транзакции завершения.
+При сбое публикации поездка остаётся завершённой, клиент получает успешный ответ,
+а ошибка попадает в лог и счётчик. Событие может потеряться при падении между
+commit и публикацией или если брокер не подтвердил публикацию. Outbox относится к лабе 5.
+
+Консьюмер группы `trip-service` обрабатывает сообщения по порядку внутри
+партиции и параллельно между партициями. Пакет чтения ограничен восемью
+записями. Ключ `driver_id` направляет команды одного водителя в одну партицию.
+
+1. Проверяем JSON и обязательные поля, затем вызываем общую логику создания.
+2. Резервируем `command_id` вставкой в `processed_commands` и создаём поездку
+   в одной транзакции. Внешний ключ на поездку проверяется при commit.
+   Повтор `command_id` считается успешной обработкой без создания поездки.
+3. Ошибку команды сразу отправляем в DLQ. Оффсет коммитим после успеха, дубля
+   или подтверждения отправки в DLQ. При сбое DLQ оставляем проблемный оффсет
+   незакоммиченным, чтобы брокер мог доставить его повторно. Падение после
+   commit PostgreSQL и до commit оффсета также даёт повторную доставку.
+4. На shutdown прекращаем чтение новых сообщений, даём текущим завершиться
+   и коммитим обработанные оффсеты в пределах общего бюджета.
+
+В Redpanda Console (адрес из `tripgoctl connect`) отправьте валидную команду,
+затем повтор с тем же `command_id` и битый JSON. Проверьте одну поездку в БД,
+исходное сообщение с диагностикой в DLQ и лаг группы. После завершения поездки
+по HTTP или gRPC проверьте `trip.events.v1`.
 
 ## Observability
 
@@ -169,6 +231,10 @@ Prometheus или Grafana напрямую.
 ### Трейсы и метрики
 
 - HTTP span `{method} {http.route}` и PostgreSQL spans через `otelpgx`;
+- Kafka spans `publish` и `consume`, длительность `messaging.publish.duration`;
+- `tripgo.events.published` (тип события, `ok/error`), `tripgo.commands.consumed`
+  (`ok/duplicate/dlq`) и `tripgo.consumer.lag` (лаг группы по входящему топику);
+- gRPC spans через `otelgrpc` и гистограммы `rpc.server.duration`, `rpc.client.duration`;
 - `db.operation.name`, `db.collection.name`, `error.type`;
 - `http.server.request.duration`, `http.server.active_requests`;
 - `db.client.operation.duration`;
@@ -181,7 +247,7 @@ Prometheus или Grafana напрямую.
 - `tripgo.position_requests.duration{result=success|error}` в секундах.
 
 Каждая проверка создаёт `positions.scan`. Задача создаёт самостоятельный корневой
-span `positions.request` со span link на проверку; исходящий HTTP span Push Service
+span `positions.request` со span link на проверку; исходящий gRPC span Push Service
 вложен в него. Контекст передаётся через W3C TraceContext. Очередь и число занятых
 воркеров читаются gauges непосредственно из синхронизированного состояния компонента.
 
@@ -199,7 +265,14 @@ Recover -> Tracing -> Logging -> Metrics -> Router
 
 | Переменная | Default | Назначение |
 |---|---|---|
-| `HTTP_ADDR` | `:8080` | listen address |
+| `BROKER_BROKERS` | обязателен | адреса брокеров через запятую, из `.env` |
+| `BROKER_REQUEST_TIMEOUT` | `3s` | бюджет публикации, коммита оффсетов и запроса лага |
+| `TRIP_EVENTS_TOPIC` | `trip.events.v1` | исходящие события |
+| `TRIP_COMMANDS_TOPIC` | `trip.commands.v1` | входящие команды |
+| `TRIP_COMMANDS_DLQ_TOPIC` | `trip.commands.v1.dlq` | необработанные команды |
+| `CONSUMER_GROUP` | `trip-service` | группа консьюмера |
+| `HTTP_ADDR` | `:8080` | адрес HTTP-сервера |
+| `GRPC_ADDR` | `:9091` | адрес gRPC-сервера |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `SHUTDOWN_TIMEOUT` | `10s` | graceful shutdown budget |
 | `DATABASE_URL` | обязателен | PostgreSQL DSN |
@@ -214,12 +287,12 @@ Recover -> Tracing -> Logging -> Metrics -> Router
 
 | Команда | Назначение |
 |---|---|
-| `make generate` | OpenAPI и gomock-кодогенерация |
+| `make generate` | OpenAPI, protobuf и gomock-кодогенерация |
 | `make migrate` | накатить миграции |
 | `make migrate-down` | откатить до `0` |
 | `make run` | запустить сервис |
 | `make test` | `-race -count=2`, coverage |
-| `make test-integration` | repository-тесты с PostgreSQL |
+| `make test-integration` | тесты с PostgreSQL и Redpanda |
 | `make lint` | линтеры и форматтеры |
 | `make build` | собрать `dist/trip-service` |
 
@@ -230,7 +303,8 @@ make test-integration
 ```
 
 Integration-тесты имеют build tag `integration`, используют уникальные UUID и удаляют свои
-данные. Отдельный сценарий нарушает constraint второй таблицы и проверяет полный
+данные. Kafka-тесты используют отдельные временные топики и группу консьюмера.
+Отдельный сценарий нарушает constraint второй таблицы и проверяет полный
 rollback.
 
 Unit-тесты фонового компонента используют управляемый тикер и gomock, без

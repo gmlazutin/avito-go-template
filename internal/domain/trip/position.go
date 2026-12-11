@@ -43,3 +43,9 @@ func NewPosition(tripID uuid.UUID, coordinates Coordinates, recordedAt, now time
 	}
 	return Position{TripID: tripID, Coordinates: coordinates, RecordedAt: recordedAt.UTC()}, nil
 }
+
+type PositionFilter struct {
+	From  *time.Time
+	To    *time.Time
+	Limit uint64
+}

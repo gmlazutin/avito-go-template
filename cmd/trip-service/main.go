@@ -15,7 +15,7 @@ import (
 
 func main() {
 	logger := container.BootstrapLogger()
-	if err := run(); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(); err != nil && (errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, context.Canceled)) {
 		logger.Error("application failed", telemetry.Error(err))
 		os.Exit(1)
 	}

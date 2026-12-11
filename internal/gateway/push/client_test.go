@@ -2,161 +2,99 @@ package push_test
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"io"
+	"log/slog"
 	"net"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/metric/noop"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/gmlazutin/avito-go-template/internal/gateway/push"
+	"github.com/gmlazutin/avito-go-template/internal/generated/push/v1"
 	"github.com/gmlazutin/avito-go-template/internal/worker/positions"
 )
 
 var _ positions.PushGateway = (*push.Client)(nil)
 
-const (
-	acceptedBody   = `{"message_id":"accepted","accepted_at":"2026-12-01T12:00:00Z"}`
-	providerSecret = "secret"
-)
+type stub struct {
+	pushv1.UnimplementedPushServiceServer
+	send func(context.Context, *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error)
+}
+
+func (s stub) SendPush(ctx context.Context, req *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error) {
+	return s.send(ctx, req)
+}
 
 func TestRequestPosition(t *testing.T) {
 	t.Parallel()
-	driver, trip := uuid.New(), uuid.New()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/push" || r.Header.Get("Content-Type") != "application/json" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+	driverID, tripID := uuid.New(), uuid.New()
+	client := startClient(t, time.Second, stub{send: func(_ context.Context, req *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error) {
+		if _, err := uuid.Parse(req.GetRequestId()); err != nil || req.GetRecipientId() != driverID.String() || req.GetKind() != pushv1.PushKind_PUSH_KIND_REQUEST_POSITION || req.GetData()["trip_id"] != tripID.String() {
+			t.Errorf("unexpected push: %v", req)
 		}
-		var body struct {
-			RequestID   string            `json:"request_id"`
-			RecipientID uuid.UUID         `json:"recipient_id"`
-			Kind        string            `json:"kind"`
-			Data        map[string]string `json:"data"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		if _, err := uuid.Parse(body.RequestID); err != nil {
-			t.Error(err)
-		}
-		if body.RecipientID != driver || body.Kind != "REQUEST_POSITION" || body.Data["trip_id"] != trip.String() {
-			t.Errorf("invalid payload %+v", body)
-		}
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = io.WriteString(w, acceptedBody)
-	}))
-	defer server.Close()
-	client, err := push.New(server.URL, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	if err := client.RequestPosition(context.Background(), driver, trip); err != nil {
+		return &pushv1.SendPushResponse{MessageId: "accepted", AcceptedAt: timestamppb.Now()}, nil
+	}})
+	if err := client.RequestPosition(context.Background(), driverID, tripID); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestResponses(t *testing.T) {
+func TestRequestPositionCodes(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		valid  bool
-	}{
-		{"accepted", 202, acceptedBody, true},
-		{"invalid JSON", 202, "{", false},
-		{"missing details", 202, "{}", false},
-		{"oversized", 202, strings.Repeat("x", 70000), false},
-		{"bad request", 400, providerSecret, false},
-		{"limited", 429, providerSecret, false},
-		{"unavailable", 503, providerSecret, false},
-		{"redirect", 302, providerSecret, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, code := range []codes.Code{codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded, codes.Internal} {
+		t.Run(code.String(), func(t *testing.T) {
 			t.Parallel()
-			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				w.Header().Set("Location", "/redirect")
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer server.Close()
-			client, err := push.New(server.URL, time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.Close()
-			err = client.RequestPosition(context.Background(), uuid.New(), uuid.New())
-			if (err == nil) != tc.valid {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if calls.Load() != 1 {
-				t.Fatalf("unexpected retry/redirect: %d", calls.Load())
-			}
-			if err != nil && strings.Contains(err.Error(), providerSecret) {
-				t.Fatal("provider details leaked")
-			}
-			if tc.status != 202 {
-				var httpErr *push.HTTPError
-				if !errors.As(err, &httpErr) || httpErr.StatusCode != tc.status {
-					t.Fatalf("expected HTTP error, got %v", err)
+			client := startClient(t, time.Second, stub{send: func(context.Context, *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error) {
+				if code == codes.Internal {
+					return &pushv1.SendPushResponse{}, nil
 				}
+				return nil, status.Error(code, "test response")
+			}})
+			if err := client.RequestPosition(context.Background(), uuid.New(), uuid.New()); status.Code(err) != code {
+				t.Fatalf("expected %s, got %v", code, err)
 			}
 		})
 	}
 }
 
-func TestTimeoutAndCancellation(t *testing.T) {
+func TestRequestPositionTimeout(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-	defer server.Close()
-	defer close(release)
-	client, err := push.New(server.URL, 20*time.Millisecond)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	err = client.RequestPosition(context.Background(), uuid.New(), uuid.New())
-	var netErr net.Error
-	if !errors.As(err, &netErr) || !netErr.Timeout() {
-		t.Fatalf("expected timeout, got %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := client.RequestPosition(ctx, uuid.New(), uuid.New()); !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected cancellation: %v", err)
+	client := startClient(t, 50*time.Millisecond, stub{send: func(ctx context.Context, _ *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	if err := client.RequestPosition(context.Background(), uuid.New(), uuid.New()); status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("expected deadline, got %v", err)
 	}
 }
 
-func TestInvalidConfigAndTransportError(t *testing.T) {
-	t.Parallel()
-	for _, address := range []string{"", "localhost:8090", "ftp://localhost", "http://localhost?q=1", "http://localhost#fragment"} {
-		if _, err := push.New(address, time.Second); err == nil {
-			t.Fatalf("accepted %q", address)
-		}
-	}
-	if _, err := push.New("http://localhost", 0); err == nil {
-		t.Fatal("accepted zero timeout")
-	}
-	server := httptest.NewServer(http.NotFoundHandler())
-	server.Close()
-	client, err := push.New(server.URL, time.Second)
+func startClient(t *testing.T, timeout time.Duration, service stub) *push.Client {
+	t.Helper()
+	var lc net.ListenConfig
+	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
-	err = client.RequestPosition(context.Background(), uuid.New(), uuid.New())
-	var httpErr *push.HTTPError
-	if err == nil || errors.As(err, &httpErr) {
-		t.Fatalf("expected transport error, got %v", err)
+	server := grpc.NewServer()
+	pushv1.RegisterPushServiceServer(server, service)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = server.Serve(listener) }()
+	t.Cleanup(func() { server.Stop(); <-done })
+	client, err := push.New(listener.Addr().String(), timeout, slog.New(slog.NewTextHandler(io.Discard, nil)), tracenoop.NewTracerProvider(), noop.NewMeterProvider())
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return client
 }

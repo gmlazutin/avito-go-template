@@ -37,7 +37,7 @@ func TestHandler(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			useCase := NewMockuseCase(gomock.NewController(t))
-			useCase.EXPECT().Execute(gomock.Any(), id).Return(tc.points, tc.err)
+			useCase.EXPECT().Execute(gomock.Any(), id, domaintrip.PositionFilter{}).Return(tc.points, tc.err)
 			recorder := httptest.NewRecorder()
 			server := router.NewServer(nil, nil, nil, nil, positionlist.NewHandler(useCase), nil, time.Second)
 			handler := httpv1gen.HandlerWithOptions(server, httpv1gen.ChiServerOptions{ErrorHandlerFunc: server.OpenAPIError})
